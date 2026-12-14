@@ -2530,3 +2530,58 @@ describe('YouTube local playback ASR opt-in', () => {
     expect(capture).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('YouTube CC lifecycle with the actual mounted runtime', () => {
+  it('stops background requests with CC off, shows explicit independent mode, and reuses the cue after an ad', async () => {
+    ports.config.videoPreferHumanSubtitles = false;
+    const f = fixture(undefined, 'youtube');
+    const cc = f.player.querySelector('.ytp-subtitles-button')!;
+    const source = 'A verified timed subtitle.';
+    cc.setAttribute('aria-pressed', 'false');
+    f.video.currentTime = 0.5;
+    f.start();
+    f.emitTimedText([{startMs: 0, durationMs: 4000, text: source}]);
+    f.setCaption(source);
+    f.emitVideo('timeupdate');
+    await vi.advanceTimersByTimeAsync(400);
+    expect(ports.translate).not.toHaveBeenCalled();
+    expect(f.displayed().translated || '').toBe('');
+
+    dispatchVideoClick(f, f.document.getElementById(VIDEO_TRANSLATION_BUTTON_ID)!);
+    const button = f.document.querySelector('[data-fr-youtube-independent]')!;
+    dispatchVideoClick(f, button);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(cc.getAttribute('aria-pressed')).toBe('false');
+    expect(f.displayed().translated).toBe(translation(source));
+    expect(f.callsFor(source)).toBe(1);
+
+    f.player.classList.add('ad-showing');
+    await vi.advanceTimersByTimeAsync(20);
+    expect(f.displayed().translated || '').toBe('');
+    f.player.classList.remove('ad-showing');
+    await vi.advanceTimersByTimeAsync(150);
+    expect(f.displayed().translated).toBe(translation(source));
+    expect(f.callsFor(source)).toBe(1);
+
+    dispatchVideoClick(f, button);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(f.displayed().translated || '').toBe('');
+    cc.setAttribute('aria-pressed', 'true');
+    await vi.advanceTimersByTimeAsync(150);
+    expect(f.displayed().translated).toBe(translation(source));
+    expect(f.callsFor(source)).toBe(1);
+  });
+
+  it('does not retry a limited original track on the player polling timer', async () => {
+    ports.config.videoPreferHumanSubtitles = false;
+    ports.fetch.mockResolvedValue(new Response(null, {status: 429}));
+    const f = fixture(undefined, 'youtube');
+    const script = f.document.createElement('script');
+    script.textContent = 'var ytInitialPlayerResponse = {"videoDetails":{"videoId":"cue-proof"},"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[{"baseUrl":"https://www.youtube.com/api/timedtext?v=cue-proof&lang=en","languageCode":"en"}]}}};';
+    f.document.head.append(script);
+    f.start();
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(ports.fetch).toHaveBeenCalledTimes(1);
+    expect(ports.translate).not.toHaveBeenCalled();
+  });
+});
