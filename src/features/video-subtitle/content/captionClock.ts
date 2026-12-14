@@ -69,13 +69,14 @@ export function computeSeekKeepSources(
     currentMs: number,
     windowMs: number,
     playbackRate: number,
+    keyForCue?: (cue: VideoSubtitleCue) => string,
 ): string[] {
     if (!Number.isFinite(currentMs) || cues.length === 0) return [];
     const rate = Number.isFinite(playbackRate) && playbackRate > 1 ? playbackRate : 1;
     const endMs = currentMs + Math.max(0, windowMs) * rate;
     const keep: string[] = [];
     for (const cue of cues) {
-        if (cue.startMs + cue.durationMs > currentMs && cue.startMs <= endMs) keep.push(cue.text);
+        if (cue.startMs + cue.durationMs > currentMs && cue.startMs <= endMs) keep.push(keyForCue ? keyForCue(cue) : cue.text);
     }
     return keep;
 }

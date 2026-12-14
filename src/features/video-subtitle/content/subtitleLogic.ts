@@ -4,13 +4,19 @@
  * 主要内容：相同译文保留原文且不重复展示；为单调排序的时间轴惰性建立 WeakMap 索引（只缓存起点与前缀最大结束时间，不缓存文本以保留原位编辑可见性）实现 O(log n) 当前句、校时偏移、预翻译窗口与 YouTube 活跃区查询，无序数组自动回退线性扫描；优化渐进字幕单次归一化与邻近查找及 YouTube 过期句向外扩散检测；合成双语导出的双行文本和单轨时间轴，去重并限制批译并发，按目录中的实际服务标识生成配置键；按原文进度截取译文。
  * 模块边界：只处理输入数据和注入翻译函数，不读取 DOM、全局配置或浏览器接口。
  */
-import {getCompositeTranslationConfigFingerprint} from '@/src/core/config/compositeTranslation';
+import {getCompositeTranslationConfigFingerprint, hasCompositeTranslationAIContext} from '@/src/core/config/compositeTranslation';
 import {hasDistinctTranslation} from '@/src/core/translation/result';
 import {createGlossaryRevisionMemoizer} from '@/src/core/glossary';
 import type {Config} from '@/src/core/config/model';
 import {getFeatureModelById} from '@/src/core/config/featureServices';
-import {services} from '@/src/core/config/catalog';
+import {services, servicesType} from '@/src/core/config/catalog';
 import type {VideoSubtitleCue} from './youtubeSubtitleData';
+
+export function usesVideoCueContext(config: Config): boolean {
+  const service = config.videoService || config.service;
+  return servicesType.isUseAIContext(service, getFeatureModelById(config, 'video', service))
+    || hasCompositeTranslationAIContext(config, service);
+}
 
 const readGlossaryRevision = createGlossaryRevisionMemoizer();
 
@@ -224,6 +230,7 @@ export class VideoSubtitlePretranslationWindow {
     spanMs: number;
     nextChangeMs: number;
     nextOutsideStartMs: number;
+    keyForCue?: (cue: VideoSubtitleCue) => string;
     selected: readonly VideoSubtitleCue[];
   };
 
@@ -232,14 +239,14 @@ export class VideoSubtitlePretranslationWindow {
     this.previous = undefined;
   }
 
-  select(cues: readonly VideoSubtitleCue[], currentMs: number, windowMs: number, playbackRate = 1): readonly VideoSubtitleCue[] {
+  select(cues: readonly VideoSubtitleCue[], currentMs: number, windowMs: number, playbackRate = 1, keyForCue?: (cue: VideoSubtitleCue) => string): readonly VideoSubtitleCue[] {
     if (!Number.isFinite(currentMs) || !Number.isFinite(windowMs) || windowMs <= 0) return EMPTY_CUES;
     const rate = Number.isFinite(playbackRate) && playbackRate > 0 ? Math.max(1, playbackRate) : 1;
     const spanMs = windowMs * rate;
     const windowEndMs = currentMs + spanMs;
     const previous = this.previous;
     // 播放头跨过句界，或窗口末端纳入一条新句时，才需要重新选句。
-    if (previous?.cues === cues && previous.spanMs === spanMs && currentMs >= previous.currentMs
+    if (previous?.cues === cues && previous.keyForCue === keyForCue && previous.spanMs === spanMs && currentMs >= previous.currentMs
       && currentMs < previous.nextChangeMs && windowEndMs < previous.nextOutsideStartMs) return previous.selected;
 
     let active: VideoSubtitleCue | undefined;
@@ -289,8 +296,9 @@ export class VideoSubtitlePretranslationWindow {
     const selected: VideoSubtitleCue[] = [];
     const sources = new Set<string>();
     const append = (cue: VideoSubtitleCue) => {
-      const source = normalizeVideoCaptionText(cue.text);
-      if (!source || sources.has(source)) return;
+      if (!cue.text.trim()) return;
+      const source = keyForCue ? keyForCue(cue) : normalizeVideoCaptionText(cue.text);
+      if (sources.has(source)) return;
       sources.add(source);
       selected.push(cue);
     };
@@ -301,7 +309,7 @@ export class VideoSubtitlePretranslationWindow {
       if (selected.length === limit) break;
     }
     const result = selected.length > 0 ? selected : EMPTY_CUES;
-    this.previous = {cues, currentMs, spanMs, nextChangeMs, nextOutsideStartMs, selected: result};
+    this.previous = {cues, currentMs, spanMs, nextChangeMs, nextOutsideStartMs, keyForCue, selected: result};
     return result;
   }
 }
@@ -380,6 +388,7 @@ export function selectYoutubeCaptionCue(
 }
 
 interface TranslateVideoSubtitleCuesOptions {
+  keyForCue?: (cue: VideoSubtitleCue) => string;
   concurrency?: number;
   signal?: AbortSignal;
   onProgress?: (completed: number, total: number) => void;
@@ -392,20 +401,21 @@ export function createVideoSubtitleAbortError(): Error {
 }
 
 /**
- * 翻译完整字幕时间轴。相同原文只翻译一次，并限制同时进入共享翻译队列的任务数，
+ * 翻译完整字幕时间轴。相同请求身份只翻译一次，并限制同时进入共享翻译队列的任务数，
  * 避免长视频一次性排入数百个请求后阻塞播放器当前字幕。
  */
 export async function translateVideoSubtitleCues(
   cues: VideoSubtitleCue[],
-  translate: (source: string) => Promise<string>,
+  translate: (source: string, cue: VideoSubtitleCue) => Promise<string>,
   options: TranslateVideoSubtitleCuesOptions = {},
 ): Promise<VideoSubtitleCue[]> {
   if (options.signal?.aborted) throw createVideoSubtitleAbortError();
 
-  const sourceByKey = new Map<string, string>();
+  const keyForCue = options.keyForCue ?? ((cue: VideoSubtitleCue) => normalizeVideoCaptionText(cue.text));
+  const sourceByKey = new Map<string, VideoSubtitleCue>();
   cues.forEach((cue) => {
-    const key = normalizeVideoCaptionText(cue.text);
-    if (key && !sourceByKey.has(key)) sourceByKey.set(key, cue.text);
+    const key = keyForCue(cue);
+    if (key && !sourceByKey.has(key)) sourceByKey.set(key, cue);
   });
   const sources = Array.from(sourceByKey.entries());
   if (sources.length === 0) return [];
@@ -430,10 +440,11 @@ export async function translateVideoSubtitleCues(
       const index = cursor;
       cursor += 1;
       if (index >= sources.length) return;
-      const [key, source] = sources[index];
+      const [key, cue] = sources[index];
+      const source = cue.text;
 
       try {
-        const translated = await translate(source);
+        const translated = await translate(source, cue);
         if (failed) return;
         if (options.signal?.aborted) throw createVideoSubtitleAbortError();
         const result = typeof translated === 'string' ? translated.trim() : '';
@@ -453,7 +464,7 @@ export async function translateVideoSubtitleCues(
 
   return cues.map((cue) => ({
     ...cue,
-    text: translatedByKey.get(normalizeVideoCaptionText(cue.text)) || cue.text,
+    text: translatedByKey.get(keyForCue(cue)) || cue.text,
   }));
 }
 

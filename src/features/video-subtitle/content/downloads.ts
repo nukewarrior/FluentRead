@@ -7,6 +7,7 @@
  */
 import type {Config} from '@/src/core/config/model';
 import {readVideoCaptionText} from './subtitleTransport';
+import type {VideoCueIdentity} from './readingMemory';
 import {buildYoutubeTimedTextUrl, chooseYoutubeCaptionTrackForLocation, cuesToSrt, finalizeVideoSubtitleCues, parseYoutubeTimedTextResponse, serializeSrtCues, type VideoSubtitleCue} from './youtubeSubtitleData';
 import {createVideoSubtitleAbortError, mergeBilingualVideoSubtitleCues, normalizeVideoCaptionText, translateVideoSubtitleCues, getVideoTranslationConfigFingerprint} from './subtitleLogic';
 
@@ -22,22 +23,23 @@ export interface VideoSubtitleExportPreview {
     endMs: number | null;
 }
 
-/** 逐条冻结可导出译文；相同缺失原文只计一个请求，人工轨和缓存不算新增用量。 */
+/** 逐条冻结可导出译文；相同缺失请求身份只计一次，人工轨和缓存不算新增用量。 */
 export function planVideoSubtitleExport(cues: readonly VideoSubtitleCue[], human: (cue: VideoSubtitleCue) => string,
-    cached: (source: string) => string | undefined) {
+    cached: (source: string, identity?: VideoCueIdentity) => string | undefined,
+    identify?: (cue: VideoSubtitleCue) => VideoCueIdentity | undefined) {
     const missing: VideoSubtitleCue[] = [];
     let humanCount = 0, cachedCount = 0;
     const translations = cues.map(cue => {
         const manual = human(cue).trim();
         if (manual) { humanCount += 1; return manual; }
-        const saved = cached(cue.text)?.trim();
+        const saved = cached(cue.text, identify?.(cue))?.trim();
         if (saved) { cachedCount += 1; return saved; }
         missing.push(cue);
         return '';
     });
     const preview: VideoSubtitleExportPreview = {
         total: cues.length, ready: cues.length - missing.length, missing: missing.length,
-        requests: new Set(missing.map(cue => normalizeVideoCaptionText(cue.text)).filter(Boolean)).size,
+        requests: new Set(missing.map(cue => identify?.(cue)?.key ?? normalizeVideoCaptionText(cue.text)).filter(Boolean)).size,
         human: humanCount, cached: cachedCount,
         startMs: missing.length ? missing.reduce((start, cue) => Math.min(start, cue.startMs), Infinity) : null,
         endMs: missing.length ? missing.reduce((end, cue) => Math.max(end, cue.startMs + cue.durationMs), 0) : null,
@@ -65,10 +67,11 @@ type VideoDownloadPorts = {
     location: Pick<Location, 'hostname' | 'pathname' | 'search' | 'href'>;
     isDisposed(): boolean;
     human: {ready(): Promise<void>; at(time: number): string};
-    translate(source: string, signal: AbortSignal): Promise<string>;
+    identifyCue?(cue: VideoSubtitleCue, cues: VideoSubtitleCue[]): VideoCueIdentity | undefined;
+    translate(source: string, signal: AbortSignal, identity?: VideoCueIdentity): Promise<string>;
     /** 结束失败或取消的补译请求，保留已经完成的同媒体缓存。 */
     cancelTranslations?(): void;
-    peek(source: string): string | undefined;
+    peek(source: string, identity?: VideoCueIdentity): string | undefined;
     /** 媒体代际包括同一地址里的播放器切换；只读，不输出或持久化。 */
     contextKey?(): string;
     confirm(menu: HTMLElement, preview: VideoSubtitleExportPreview, bilingual: boolean, signal: AbortSignal): Promise<VideoSubtitleExportChoice>;
@@ -209,24 +212,29 @@ export function createVideoSubtitleDownloads(ports: VideoDownloadPorts) {
             await wait(current, assertCurrent, () => ports.human.ready());
             assertCurrent();
             const originals = result.cues.filter(cue => normalizeVideoCaptionText(cue.text)).map(cue => ({...cue}));
+            // 即使只补译缺失项，也必须从完整导出时间轴构建语境，而不是把缺失项当作相邻台词。
+            const identify = (cue: VideoSubtitleCue) => ports.identifyCue?.(cue, originals);
             const plan = planVideoSubtitleExport(originals, cue => ports.config.videoPreferHumanSubtitles
-                ? ports.human.at(cue.startMs + cue.durationMs / 2) : '', ports.peek);
+                ? ports.human.at(cue.startMs + cue.durationMs / 2) : '', ports.peek, identify);
             const choice = await ports.confirm(menu, plan.preview, bilingual, current.signal);
             assertCurrent();
             if (choice === 'cancel') throw createVideoSubtitleAbortError();
             if (choice === 'complete' && plan.missing.length) {
-                const translations = await translateVideoSubtitleCues(plan.missing, async source => {
+                const translations = await translateVideoSubtitleCues(plan.missing, async (source, cue) => {
                     assertCurrent();
-                    const cached = ports.peek(source)?.trim();
+                    const identity = identify(cue);
+                    const cached = ports.peek(source, identity)?.trim();
                     if (cached) return cached;
-                    return wait(current, assertCurrent, () => ports.translate(source, current.signal));
+                    return wait(current, assertCurrent, () => identity
+                        ? ports.translate(source, current.signal, identity) : ports.translate(source, current.signal));
                 }, {concurrency: 3, signal: current.signal,
+                    keyForCue: cue => identify(cue)?.key ?? normalizeVideoCaptionText(cue.text),
                     onProgress: (completed, total) => { assertCurrent(); ports.status(menu, ports.ui('video.translating', {completed, total})); },
                 });
                 assertCurrent();
-                const byText = new Map(plan.missing.map((cue, index) => [normalizeVideoCaptionText(cue.text), translations[index]!.text]));
+                const byCue = new Map(plan.missing.map((cue, index) => [cue, translations[index]!.text]));
                 // 每个非空缺失来源都已完成；翻译端口返回空值时上一步已失败，不能默默降级成缺条目的完整文件。
-                originals.forEach((cue, index) => { if (!plan.translations[index]) plan.translations[index] = byText.get(normalizeVideoCaptionText(cue.text))!; });
+                originals.forEach((cue, index) => { if (!plan.translations[index]) plan.translations[index] = byCue.get(cue)!; });
             }
             assertCurrent();
             const retainedOriginals: VideoSubtitleCue[] = [], translatedCues: VideoSubtitleCue[] = [];

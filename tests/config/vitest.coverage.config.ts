@@ -1511,6 +1511,8 @@ export default defineConfig({
                 'src/ui/interfaceSkinStyles.ts',
                 'src/features/full-page-translation/public.ts',
                 'src/features/full-page-translation/ui/wholePageBarPublic.ts',
+                'src/features/video-subtitle/content/youtubeNoCaption.ts',
+                'src/features/video-subtitle/content/youtubePlaybackState.ts',
             ],
             exclude: ['**/*.d.ts'],
             thresholds: {

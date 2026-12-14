@@ -26,6 +26,20 @@ function fixture(overrides: Partial<Ports> = {}) {
 }
 
 describe('字幕下载与人工轨优先', () => {
+    it('导出对同文异义按 cue 计费及回填，部分已缓存时仍引用完整时间轴', async () => {
+        const cues = ['Which way?', 'Right.', 'You agree?', 'Right.'].map((text, i) =>
+            ({text, startMs: i * 3000, durationMs: 1000}));
+        const f = fixture({
+            captured: () => [{url: 'https://www.youtube.com/api/timedtext?v=abc&lang=en', cues}],
+            identifyCue: (item, all) => ({key: String(item.startMs), context: () => all[all.indexOf(item) - 1]?.text}),
+            peek: source => source === 'Right.' ? undefined : '问题',
+            translate: async (_source, _signal, identity) => identity?.context() === 'Which way?' ? '向右。' : '没错。',
+        });
+        await f.downloads.translated(f.menu, f.button, false);
+        expect(f.ports.confirm).toHaveBeenCalledWith(f.menu, expect.objectContaining({requests: 2, cached: 2}), false, expect.any(AbortSignal));
+        expect(f.save.mock.calls[0]![2]).toEqual(cues.map((item, i) => ({...item, text: ['问题', '向右。', '问题', '没错。'][i]})));
+        f.downloads.destroy();
+    });
     it.each(['cancel', 'media', 'destroy'])('原文下载 %s 后拒绝迟到轨道写入和保存', async invalidation => {
         let media = 'first', complete!: (response: Response) => void;
         const f = fixture({captured: () => [], contextKey: () => media,

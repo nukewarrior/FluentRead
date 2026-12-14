@@ -48,10 +48,14 @@ import {createDocumentSegmentTranslator, type DocumentTranslationGateway} from '
 import {createPersonalCorrectionController} from '@/src/features/personal-corrections/controller';
 import {getVideoLearningSource, getVideoMaterialId} from '@/src/features/video-subtitle/content/learningSource';
 import {
+    identifyVideoCue,
     buildAdjacentVideoSubtitleContext,
     subscribeVideoReadingMemoryChanges,
     translateVideoSubtitleWithMemory,
 } from '@/src/features/video-subtitle/content/readingMemory';
+import {VideoTranslationCache} from '@/src/features/video-subtitle/content/translationCache';
+import {computeSeekKeepSources} from '@/src/features/video-subtitle/content/captionClock';
+import {usesVideoCueContext} from '@/src/features/video-subtitle/content/subtitleLogic';
 import {createTranslationBroker} from '@/src/services/translation/broker';
 import {Config} from '@/src/core/config/model';
 import {services, servicesType} from '@/src/core/config/catalog';
@@ -811,6 +815,79 @@ describe('cross-surface integrations: document gateway, controller promotion, an
         expect(translated).toBe('你好世界');
         expect(captured[0]?.pageContext).toContain('<subtitle_context>');
         expect(captured[0]?.pageContext).toContain('Welcome everyone.');
+    });
+
+    it('distinguishes repeated YouTube cues across prompts, prefetch, seek and cache without altering source text', async () => {
+        const cues = Array.from({length: 12}, (_, i) => ({
+            startMs: i * 1500, durationMs: 1500, text: 'Subtitle ' + i,
+        }));
+        cues[0]!.text = 'Which way do I turn?';
+        cues[1]!.text = cues[10]!.text = 'Right.';
+        cues[9]!.text = 'So we agree?';
+        const identifyCue = (cue: typeof cues[number]) => identifyVideoCue(cues, cue)!;
+        const first = identifyCue(cues[1]!), last = identifyCue(cues[10]!);
+        expect(first.key).not.toEqual(last.key);
+        expect(first.key).not.toContain('Right.');
+        expect(first.context()).toContain('Which way do I turn?');
+        expect(first.context()).not.toContain('So we agree?');
+        expect(last.context()).toContain('So we agree?');
+        expect(last.context()).not.toContain('Which way do I turn?');
+        expect(buildAdjacentVideoSubtitleContext(cues, 'Right.')).toBeUndefined();
+        expect(identifyCue({...cues[1]!})).toBeUndefined();
+        const copy = structuredClone(cues);
+        expect(identifyVideoCue(copy, copy[1]!)!.key).toBe(first.key);
+        const updated = structuredClone(cues);
+        updated[0]!.text = 'Are you sure?';
+        expect(identifyVideoCue(updated, updated[1]!)!.key).not.toBe(first.key);
+
+        const prompt = vi.fn(async (_source: string, _signal?: AbortSignal, _lang?: string, options?: {subtitleContext?: string}) =>
+            options?.subtitleContext?.includes('So we agree?') ? '没错。' : '向右。');
+        const cache = new VideoTranslationCache((source, signal, identity) =>
+            translateVideoSubtitleWithMemory(source, signal, 'en', {
+                getHref: () => '', getSourceLanguageFallback: () => 'en', getTargetLanguage: () => 'zh-Hans',
+                getCues: () => [], config: {on: true, personalCorrectionsEnabled: false}, translate: prompt,
+            }, identity), {identifyCue});
+        const a = cache.request('Right.', true, first);
+        const b = cache.request('Right.', true, last);
+        expect(cache.request('Right.', false, last)).toBe(b);
+        expect(await Promise.all([a, b])).toEqual(['向右。', '没错。']);
+        expect(prompt.mock.calls.map(([source]) => source)).toEqual(['Right.', 'Right.']);
+        expect(cache.peek('Right.', first)).toBe('向右。');
+        expect(cache.peek('Right.', last)).toBe('没错。');
+        expect(cache.peek('Right.')).toBeUndefined();
+        expect(computeSeekKeepSources(cues, 15_000, 500, 1, cue => identifyCue(cue).key)).toEqual([last.key]);
+        const nearby = [cues[1]!, cues[10]!];
+        const request = vi.fn(async () => '译文');
+        cache.clear();
+        cache.primeUpcoming(nearby, 1500, 30_000, 1, request);
+        expect(request.mock.calls).toEqual([['Right.', false, nearby[0]], ['Right.', true, nearby[1]]]);
+        const machine = new VideoTranslationCache(async () => '译文');
+        request.mockClear();
+        machine.primeUpcoming(nearby, 1500, 30_000, 1, request);
+        expect(request.mock.calls).toEqual([['Right.', false, nearby[0]]]);
+
+        const failing = new VideoTranslationCache(async (_source, _signal, identity) => {
+            if (identity === first) throw new Error('offline');
+            return '没错。';
+        });
+        await expect(failing.request('Right.', false, first)).rejects.toThrow('offline');
+        expect(failing.hasFailure('Right.', first)).toBe(true);
+        expect(failing.hasFailure('Right.', last)).toBe(false);
+        await expect(failing.request('Right.', false, last)).resolves.toBe('没错。');
+    });
+
+    it('keeps text deduplication for machine translation and enables cue identity for prompt-aware services', () => {
+        const config = new Config();
+        config.videoService = 'microsoft';
+        expect(usesVideoCueContext(config)).toBe(false);
+        config.videoService = 'openai';
+        expect(usesVideoCueContext(config)).toBe(true);
+        config.videoService = '';
+        config.service = 'composite:team';
+        config.compositeTranslationProviders = [{
+            id: 'composite:team', name: 'Team', strategy: 'smart', services: ['microsoft', 'openai'], timeoutMs: 12_000,
+        }];
+        expect(usesVideoCueContext(config)).toBe(true);
     });
 
     it('resolves video reading memory before provider, attaches adjacent subtitle context, and subscribes to invalidation', async () => {

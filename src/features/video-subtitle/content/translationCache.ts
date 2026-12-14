@@ -7,6 +7,7 @@
 import {VideoTranslationScheduler} from './translationScheduler';
 import {normalizeVideoCaptionText, VideoSubtitlePretranslationWindow} from './subtitleLogic';
 import {classifyVideoError, computeBackoffDelayMs} from './retryBackoff';
+import type {VideoCueIdentity} from './readingMemory';
 import type {VideoSubtitleCue} from './youtubeSubtitleData';
 
 export interface VideoTranslationFailureStatus {
@@ -40,8 +41,8 @@ export class VideoTranslationCache {
   get revision(): number { return this.visibleRevision; }
 
   constructor(
-    translate: (text: string, signal: AbortSignal) => Promise<string>,
-    private readonly options: {random?: () => number} = {},
+    translate: (text: string, signal: AbortSignal, identity?: VideoCueIdentity) => Promise<string>,
+    private readonly options: {random?: () => number; identifyCue?: (cue: VideoSubtitleCue) => VideoCueIdentity | undefined} = {},
   ) {
     this.translationScheduler = new VideoTranslationScheduler(translate);
   }
@@ -108,12 +109,15 @@ export class VideoTranslationCache {
     return {state: 'ok', retryAt: 0, message: ''};
   }
 
-  hasFailure(source: string): boolean {
-    return this.videoTranslationFailures.has(normalizeVideoCaptionText(source));
+  private readonly cueKey = (cue: VideoSubtitleCue) =>
+    this.options.identifyCue?.(cue)?.key ?? normalizeVideoCaptionText(cue.text);
+
+  hasFailure(source: string, identity?: VideoCueIdentity): boolean {
+    return this.videoTranslationFailures.has(identity?.key ?? normalizeVideoCaptionText(source));
   }
 
-  peek(source: string): string | undefined {
-    const key = normalizeVideoCaptionText(source);
+  peek(source: string, identity?: VideoCueIdentity): string | undefined {
+    const key = identity?.key ?? normalizeVideoCaptionText(source);
     const cached = this.translatedVideoCache.get(key);
     if (cached !== undefined) this.touchCached(key, cached);
     return cached;
@@ -139,10 +143,10 @@ export class VideoTranslationCache {
 
   primeUpcoming(cues: readonly VideoSubtitleCue[], currentMs: number, windowMs: number, playbackRate: number,
     request: (source: string, prefetch: boolean, cue: VideoSubtitleCue) => Promise<string>): void {
-    const selected = this.pretranslationWindow.select(cues, currentMs, windowMs, playbackRate);
+    const selected = this.pretranslationWindow.select(cues, currentMs, windowMs, playbackRate, this.cueKey);
     if (selected !== this.lastPrimedSelected) {
       this.lastPrimedSelected = selected;
-      this.lastPrimedKeys = selected.map(cue => normalizeVideoCaptionText(cue.text));
+      this.lastPrimedKeys = selected.map(this.cueKey);
       const keys = this.lastPrimedKeys.length > 0 ? new Set(this.lastPrimedKeys) : EMPTY_STRING_SET;
       this.retainPrefetchesFromKeys(keys);
     }
@@ -156,9 +160,10 @@ export class VideoTranslationCache {
     }
   }
 
-  request(source: string, prefetch = false): Promise<string> {
-    const key = normalizeVideoCaptionText(source);
-    if (!key) return Promise.resolve(source);
+  request(source: string, prefetch = false, identity?: VideoCueIdentity): Promise<string> {
+    const text = normalizeVideoCaptionText(source);
+    if (!text) return Promise.resolve(source);
+    const key = identity?.key ?? text;
 
     const cached = this.translatedVideoCache.get(key);
     if (cached !== undefined) {
@@ -170,7 +175,7 @@ export class VideoTranslationCache {
 
     const existing = this.inFlightVideoTranslations.get(key);
     if (existing) {
-      if (!prefetch) void this.translationScheduler.request(key).catch(() => undefined);
+      if (!prefetch) void this.translationScheduler.request(text, false, identity).catch(() => undefined);
       return existing;
     }
 
@@ -191,7 +196,7 @@ export class VideoTranslationCache {
 
     const requestVersion = this.pretranslationCacheVersion;
     let pendingRequest: Promise<string>;
-    pendingRequest = this.translationScheduler.request(key, prefetch)
+    pendingRequest = this.translationScheduler.request(text, prefetch, identity)
       .then((translated) => {
         const result = typeof translated === 'string' ? translated.trim() : '';
         // 空响应不是成功译文，更不能在下次播放时把原文冒充译文缓存命中。

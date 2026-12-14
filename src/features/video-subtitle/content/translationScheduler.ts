@@ -1,10 +1,14 @@
 /**
  * @file src/features/video-subtitle/content/translationScheduler.ts
  * 文件职责：限制视频字幕的翻译并发，避免预取字幕挤占当前播放句子的处理机会。
- * 主要内容：按原文合并等待者、提升当前句优先级、限制预取占用；维护 O(1) 等待当前句计数以在两路已满且无当前句待启动或三路全满时跳过队列整理；支持仅丢弃未启动预取（retainPrefetches）及跳转抢占时同时中止在途旧预取（abortPrefetchesNotIn），且不在底层结算前提前归还并发名额。
+ * 主要内容：按 cue 身份或原文合并等待者、提升当前句优先级、限制预取占用；维护 O(1) 等待当前句计数以在两路已满且无当前句待启动或三路全满时跳过队列整理；支持仅丢弃未启动预取（retainPrefetches）及跳转抢占时同时中止在途旧预取（abortPrefetchesNotIn），且不在底层结算前提前归还并发名额。
  * 模块边界：只调度注入的翻译函数，不读取配置、播放器或浏览器消息；调用方管理译文缓存与时间轴。
  */
+import type {VideoCueIdentity} from './readingMemory';
+
 interface TranslationJob {
+    key: string;
+    identity?: VideoCueIdentity;
     source: string;
     priority: number;
     started: boolean;
@@ -25,10 +29,11 @@ export class VideoTranslationScheduler {
     private active = 0;
     private waitingCurrentCount = 0;
 
-    constructor(private readonly translate: (source: string, signal: AbortSignal) => Promise<string>) {}
+    constructor(private readonly translate: (source: string, signal: AbortSignal, identity?: VideoCueIdentity) => Promise<string>) {}
 
-    request(source: string, prefetch = false): Promise<string> {
-        const existing = this.jobs.get(source);
+    request(source: string, prefetch = false, identity?: VideoCueIdentity): Promise<string> {
+        const key = identity?.key ?? source;
+        const existing = this.jobs.get(key);
         if (existing && !existing.controller.signal.aborted) {
             if (!prefetch && existing.priority !== 0) {
                 existing.priority = 0;
@@ -42,11 +47,11 @@ export class VideoTranslationScheduler {
         const promise = new Promise<string>((yes, no) => { resolve = yes; reject = no; });
         const priority = prefetch ? 1 : 0;
         const job: TranslationJob = {
-            source, priority, started: false,
+            key, identity, source, priority, started: false,
             controller: new AbortController(), promise, resolve, reject,
         };
         if (priority === 0) this.waitingCurrentCount += 1;
-        this.jobs.set(source, job);
+        this.jobs.set(key, job);
         this.pump();
         return promise;
     }
@@ -104,12 +109,12 @@ export class VideoTranslationScheduler {
             this.active += 1;
             void Promise.resolve().then(() => {
                 if (job.controller.signal.aborted) throw createSchedulerAbortError('字幕翻译已取消');
-                return this.translate(job.source, job.controller.signal);
+                return this.translate(job.source, job.controller.signal, job.identity);
             }).then(job.resolve, (error) => {
                 job.reject(job.controller.signal.aborted ? createSchedulerAbortError('字幕翻译已取消') : error);
             }).finally(() => {
                 this.active -= 1;
-                if (this.jobs.get(job.source) === job) this.jobs.delete(job.source);
+                if (this.jobs.get(job.key) === job) this.jobs.delete(job.key);
                 this.pump();
             });
         }

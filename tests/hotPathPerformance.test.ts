@@ -415,7 +415,7 @@ describe('hot path runtime performance & parity regressions', () => {
         }));
         const started = performance.now();
         for (let i = 0; i < 1000; i += 1) {
-            const ctx = buildAdjacentVideoSubtitleContext(cues, cues[i]!.text);
+            const ctx = buildAdjacentVideoSubtitleContext(cues, cues[i]!.text, cues[i]);
             expect(ctx).toBeTruthy();
         }
         expect(performance.now() - started).toBeLessThan(500);

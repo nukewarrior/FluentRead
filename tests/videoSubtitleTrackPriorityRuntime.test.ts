@@ -2468,3 +2468,65 @@ describe('standard HTML media through the public subtitle mount', () => {
     dispose();
   });
 });
+
+describe('YouTube local playback ASR opt-in', () => {
+  it('requires a fresh trusted confirmation even with a cached model; ads, native tracks and off revoke consent', async () => {
+    const f = fixture(undefined, 'youtube');
+    f.window.location.search = '?v=abc12345678';
+    const cc = f.player.querySelector('.ytp-subtitles-button')!;
+    cc.setAttribute('aria-pressed', 'false');
+    f.player.querySelector('.ytp-caption-segment')!.remove();
+    const script = f.document.createElement('script');
+    script.textContent = 'var ytInitialPlayerResponse = {"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"abc12345678","isLiveContent":false,"lengthSeconds":"60"}};';
+    f.document.head.append(script);
+    const stop = vi.fn();
+    const track = Object.assign(new f.window.EventTarget(), {stop});
+    const capture = vi.fn(() => ({getAudioTracks: () => [track], getTracks: () => [track]}));
+    Object.assign(f.video, {captureStream: capture});
+    const audioNode = {connect: vi.fn(), disconnect: vi.fn(), gain: {value: 1}};
+    class PlaybackContext {
+      createMediaStreamSource() {return audioNode;}
+      createScriptProcessor() {return audioNode;}
+      createGain() {return audioNode;}
+      async resume() {}
+      async close() {}
+    }
+    vi.stubGlobal('MediaStream', class {getTracks() {return [track];}});
+    vi.stubGlobal('AudioContext', PlaybackContext);
+    defineBrowserPort(f.window, 'AudioContext', {configurable: true, value: PlaybackContext});
+    ports.send.mockImplementation(async (message: {type: string}) =>
+      message.type === 'fluentReadGetLocalVideoModelState' ? {success: true, models: ['tiny']} : {success: true});
+    f.start(); await settle();
+    const entry = f.document.getElementById(VIDEO_TRANSLATION_BUTTON_ID)!;
+    dispatchVideoClick(f, entry); await settle();
+    const menu = f.document.getElementById(VIDEO_TRANSLATION_MENU_ID)!;
+    const group = menu.querySelector<HTMLElement>('[data-youtube-playback-asr]')!;
+    const toggle = group.querySelector<HTMLButtonElement>('button')!;
+    expect(group.hidden).toBe(true);
+    cc.setAttribute('disabled', '');
+    dispatchVideoClick(f, entry); dispatchVideoClick(f, entry); await settle();
+    expect(group.hidden).toBe(false);
+    dispatchVideoClick(f, toggle, false); await settle();
+    expect(menu.dataset.view).toBe('main');
+    dispatchVideoClick(f, toggle); await settle();
+    expect(menu.dataset.view).toBe('model-prompt');
+    expect(menu.querySelector<HTMLElement>('.fluent-read-video-model-prompt-description')!.dataset.i18nKey).toBe('video.youtubeAsrConsent');
+    expect(capture).not.toHaveBeenCalled();
+    f.player.classList.add('ad-showing');
+    clickMenu(f, '[data-action="model-prompt-confirm"]'); await settle();
+    expect(capture).not.toHaveBeenCalled();
+    f.player.classList.remove('ad-showing');
+    dispatchVideoClick(f, entry); dispatchVideoClick(f, entry); await settle();
+    dispatchVideoClick(f, toggle); await settle();
+    clickMenu(f, '[data-action="model-prompt-confirm"]'); await settle();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(ports.fetch).not.toHaveBeenCalled();
+    expect(ports.send.mock.calls.some(([message]) => message.type === 'fluentReadGetVideoAiSubtitleCache')).toBe(false);
+    f.emitTimedText([{startMs: 0, durationMs: 10000, text: 'Native caption'}], 'https://www.youtube.com/api/timedtext?v=abc12345678&lang=en&fmt=json3');
+    await settle();
+    expect(stop).toHaveBeenCalled();
+    expect(group.hidden).toBe(true);
+    f.changeConfig({videoSubtitleVisible: false}); await settle();
+    expect(capture).toHaveBeenCalledTimes(1);
+  });
+});

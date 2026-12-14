@@ -454,6 +454,8 @@ export interface VideoPlayerMenuOptions {
     allowSentenceLearning?: boolean;
     /** 站点特化标识；'x' 启用面向小框信息流视频的超紧凑图标布局并收纳低频设置。 */
     platform?: 'x';
+    /** 保持 YouTube 原菜单布局，只在确有无轨证据后才显示本地识别入口。 */
+    youtubePlaybackAsr?: boolean;
 }
 
 /** 菜单始终由同一组节点更新，避免进度变化时丢失焦点与键盘状态。 */
@@ -564,10 +566,18 @@ export function createVideoPlayerMenu(language: UiLanguage, withLocalGeneration:
     const nativeHint = keyedText('p', 'fluent-read-video-menu-source-hint fluent-read-video-native-fullscreen-hint', 'video.nativeFullscreenHint', language);
     nativeHint.dataset.nativeFullscreenHint = 'true';
     nativeHint.hidden = true;
-    body.append(display, translationStatus, actions);
+    body.append(display, translationStatus);
+    if (options.youtubePlaybackAsr) {
+        const ai = createAiGroup(language);
+        ai.dataset.youtubePlaybackAsr = 'true';
+        ai.hidden = true;
+        body.appendChild(ai);
+    }
+    body.appendChild(actions);
     if (learning) body.append(learning);
     body.append(nativeHint);
     menu.appendChild(main);
+    if (options.youtubePlaybackAsr) menu.appendChild(createModelPrompt(language));
     return menu;
 }
 
@@ -1071,7 +1081,8 @@ export function renderVideoModelPrompt(menu: HTMLElement, state: VideoModelPromp
     title.dataset.i18nKey = selection ? 'video.modelSelectionTitle' : 'video.modelPromptTitle';
     title.textContent = translateVideoUi(title.dataset.i18nKey, language);
     const description = prompt.querySelector<HTMLElement>('.fluent-read-video-model-prompt-description')!;
-    description.dataset.i18nKey = selection ? 'video.modelSelectionDescription' : 'video.modelPromptDescription';
+    description.dataset.i18nKey = menu.querySelector('[data-youtube-playback-asr]') ? 'video.youtubeAsrConsent'
+        : selection ? 'video.modelSelectionDescription' : 'video.modelPromptDescription';
     description.textContent = translateVideoUi(description.dataset.i18nKey, language);
     // 菜单状态每秒都会刷新；选项只在内容变化时重建，切换选择时原地更新，避免移除正在聚焦的按钮。
     const options = prompt.querySelector<HTMLElement>('[data-model-options]')!;

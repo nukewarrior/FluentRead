@@ -14,7 +14,7 @@ const arg = (name, fallback) => {
   return index < 0 ? fallback : process.argv[index + 1];
 };
 const suite = arg('suite', 'sync');
-assert.ok(['sync', 'original-only'].includes(suite), `Unknown suite: ${suite}`);
+assert.ok(['sync', 'original-only', 'playback-state'].includes(suite), `Unknown suite: ${suite}`);
 const extensionDir = path.resolve(arg('extension-dir', '.output/chrome-mv3'));
 const artifacts = path.resolve(arg('artifacts-dir', '/private/tmp/fluentread-youtube-sync'));
 const helperPath = arg('focus-safe-helper', path.join(__dirname, 'testing/focus-safe-browser.cjs'));
@@ -67,7 +67,7 @@ let launchAttempted = false;
   launchAttempted = true;
   session = await helper.launchFocusSafePersistentContext({chromium, profileDir,
     browserPath: arg('browser-path', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'),
-    headless: false, background: true, displayTarget: 'secondary', viewport: {width: 1280, height: 900},
+    headless: process.argv.includes('--headless'), background: true, displayTarget: 'secondary', viewport: {width: 1280, height: 900},
     browserArgs: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`, '--no-first-run', '--no-default-browser-check'],
   });
   guardBrowserClose(session, profileDir);
@@ -114,7 +114,7 @@ let launchAttempted = false;
     video{position:absolute;width:100%;height:100%;inset:0}.ytp-right-controls{position:absolute;right:16px;bottom:8px;display:flex;gap:8px;height:40px;z-index:30}.ytp-right-controls button{min-width:36px;height:36px}
     #ytp-caption-window-container{position:absolute;left:0;right:0;bottom:64px;text-align:center}.ytp-caption-segment{font-size:28px;background:#111}
     html:fullscreen #movie_player{inset:0;width:100vw;height:100vh}html:fullscreen{height:0!important}
-    </style></head><body><h1>字幕全屏与时间同步回归</h1><div id="movie_player" class="html5-video-player"><video class="html5-main-video" muted src="data:video/mp4;base64,${fs.readFileSync(mediaFile).toString('base64')}"></video><div id="ytp-caption-window-container"><span class="ytp-caption-segment"></span></div><div class="ytp-right-controls"><button id="fullscreen">全屏</button><button aria-label="Settings">设置</button></div></div>
+    </style></head><body><h1>字幕全屏与时间同步回归</h1><div id="movie_player" class="html5-video-player"><video class="html5-main-video" muted src="data:video/mp4;base64,${fs.readFileSync(mediaFile).toString('base64')}"></video><div id="ytp-caption-window-container"><span class="ytp-caption-segment"></span></div><div class="ytp-right-controls"><button id="fullscreen">全屏</button><button aria-label="Settings">设置</button><button class="ytp-subtitles-button" aria-pressed="true">CC</button></div></div>
     <script>document.getElementById('fullscreen').onclick=()=>document.documentElement.requestFullscreen();</script></body></html>`}));
   page = await helper.newPageWithoutForeground(context);
   await diagnostics.attachPage(page, 'youtube-caption-page');
@@ -168,6 +168,38 @@ let launchAttempted = false;
     report.success = report.checks.every(c => c.pass) && report.errors.length === 0;
     assert.equal(report.success, true, JSON.stringify(report.checks.filter(c => !c.pass)));
   };
+  if (suite === 'playback-state') {
+    const cc = page.locator('.ytp-subtitles-button');
+    const status = page.locator('[data-fr-youtube-playback-status]');
+    const independent = page.locator('[data-fr-youtube-independent]');
+    const source = 'Sea otters have strong teeth.';
+    await cc.evaluate(button => button.setAttribute('aria-pressed', 'false'));
+    await page.locator('#fluent-read-video-subtitle-button').click();
+    await status.waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-fr-youtube-playback-status]')?.textContent?.includes('CC'));
+    await publishTrack();
+    await setCaption(0.4, source);
+    await page.waitForTimeout(500);
+    check('CC off neither renders a stale native line nor prefetches a published timeline',
+      !(await sample()).translation && (await worker.evaluate(() => globalThis.fixtureRequests.length)) === 0, await sample());
+    await independent.click();
+    await waitTranslation(translations[source]);
+    check('Independent mode renders the verified track with CC still off', await cc.getAttribute('aria-pressed') === 'false');
+    await page.evaluate(() => document.querySelector('#movie_player').classList.add('ad-showing'));
+    await page.waitForFunction(() => !document.querySelector('#fluent-read-video-subtitle')?.textContent);
+    check('Advertisement clears independent captions and shows status', Boolean(await status.textContent()) && !(await sample()).translation);
+    await page.evaluate(() => document.querySelector('#movie_player').classList.remove('ad-showing'));
+    await waitTranslation(translations[source]);
+    await independent.click();
+    await page.waitForFunction(() => !document.querySelector('#fluent-read-video-subtitle')?.textContent);
+    const requestCount = await worker.evaluate(() => globalThis.fixtureRequests.filter(item => item === 'Sea otters have strong teeth.').length);
+    await cc.evaluate(button => button.setAttribute('aria-pressed', 'true'));
+    await waitTranslation(translations[source]);
+    check('Turn CC back on without re-requesting the cached current line',
+      (await worker.evaluate(() => globalThis.fixtureRequests.filter(item => item === 'Sea otters have strong teeth.').length)) === requestCount);
+    await finish();
+    return;
+  }
   if (suite === 'original-only') {
     const original = page.locator('#fluent-read-video-subtitle-original');
     const menu = page.locator('#fluent-read-video-subtitle-menu');

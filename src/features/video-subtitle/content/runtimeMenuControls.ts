@@ -77,6 +77,7 @@ export interface VideoRuntimeMenuPorts {
     config: Config;
     isDestroyed: () => boolean;
     isMediaSubtitlePage: () => boolean;
+    canUseYoutubeAsr?: () => boolean;
     canReadVideo: () => boolean;
     canTranslateVideo: () => boolean;
     getObservedVideo: () => HTMLMediaElement | null;
@@ -235,8 +236,11 @@ export function createVideoRuntimeMenuControls(ports: VideoRuntimeMenuPorts): Vi
         }
         const cues = ports.getPretranslationCues();
         renderVideoSubtitleTiming(menu, ports.getSubtitleOffsetMs(), enabled && visible && cues.length > 0, language);
+        const youtubeGroup = menu.querySelector<HTMLElement>('[data-youtube-playback-asr]');
+        const youtubeAsr = Boolean(youtubeGroup && (ai.fullActive || ports.canUseYoutubeAsr?.()));
+        if (youtubeGroup && youtubeGroup.hidden === youtubeAsr) youtubeGroup.hidden = !youtubeAsr;
         renderVideoAiMenu(menu, {
-            available: ports.isMediaSubtitlePage() && browserCapabilities.extensionDom,
+            available: (ports.isMediaSubtitlePage() || youtubeAsr) && browserCapabilities.extensionDom,
             checking: ports.aiModelSetup.checking,
             downloading: ports.aiModelSetup.downloading,
             downloadProgress: ports.aiModelSetup.downloadProgress,
@@ -362,6 +366,14 @@ export function createVideoRuntimeMenuControls(ports: VideoRuntimeMenuPorts): Vi
             ports.updatePlayerUiState();
             return;
         }
+        // YouTube 不允许通过其他菜单动作绕过每次确认，也不能沿用换片前的模型弹窗。
+        const youtube = ports.canUseYoutubeAsr && isYouTubeVideoPage();
+        if (youtube && (target.dataset.action === 'regenerate-ai-subtitle' || target.dataset.action === 'select-ai-model')) return;
+        if (youtube && target.dataset.action === 'model-prompt-confirm'
+            && (menu.hidden || !isVideoModelPromptOpen(menu) || !ports.canUseYoutubeAsr!())) {
+            ports.aiModelSetup.reset();
+            return;
+        }
         if (target.dataset.action === 'regenerate-ai-subtitle') {
             await ports.aiModelMenu.request(menu, true);
             ports.updatePlayerUiState();
@@ -378,6 +390,10 @@ export function createVideoRuntimeMenuControls(ports: VideoRuntimeMenuPorts): Vi
                 ports.stopFullAiSubtitleGeneration();
                 setVideoMenuToolsOpen(menu, false);
                 menu.querySelector<HTMLButtonElement>('[data-mode][aria-checked="true"]')?.focus();
+            } else if (youtube) {
+                // 即便已缓存模型，也要先展示本次音频采集和译文外发说明，再由用户明确确认。
+                if (menu.hidden || !ports.canUseYoutubeAsr!()) return;
+                await ports.aiModelMenu.select(menu);
             } else {
                 // 识别失败后的“重试”应重跑识别，不能悄悄恢复上一版缓存。
                 await ports.aiModelMenu.request(menu, ai.phase === 'error');
@@ -420,6 +436,7 @@ export function createVideoRuntimeMenuControls(ports: VideoRuntimeMenuPorts): Vi
         const xPage = isXVideoPage();
         const menu = createVideoPlayerMenu(language, ports.isMediaSubtitlePage(), {
             allowSentenceLearning: !xPage,
+            youtubePlaybackAsr: Boolean(ports.canUseYoutubeAsr && isYouTubeVideoPage() && browserCapabilities.extensionDom),
             ...(xPage ? {platform: 'x'} : {}),
         });
         renderedMenuTextLocale = '';

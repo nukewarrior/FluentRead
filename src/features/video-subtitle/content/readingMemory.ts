@@ -15,7 +15,12 @@ import {isVideoSubtitleInTargetLanguage} from './subtitleLanguage';
 import {normalizeVideoCaptionText} from './subtitleLogic';
 import type {VideoSubtitleCue} from './youtubeSubtitleData';
 
-const cueIndexByTimeline = new WeakMap<readonly VideoSubtitleCue[], Map<string, number>>();
+interface TimelineIndex {
+    byCue: Map<VideoSubtitleCue, number>;
+    byText: Map<string, number>;
+    digest?: string;
+}
+const cueIndexByTimeline = new WeakMap<readonly VideoSubtitleCue[], TimelineIndex>();
 let lastVideoHref: string | undefined;
 let lastVideoMaterialId: string | null = null;
 const MAX_MISS_MATERIALS = 16;
@@ -24,17 +29,39 @@ const materialMissHashes = new Map<string, Set<string>>();
 let missCacheGeneration = 0;
 let activeMissSubscribers = 0;
 
-function getCueIndexMap(cues: readonly VideoSubtitleCue[]): Map<string, number> {
-    let indexMap = cueIndexByTimeline.get(cues);
-    if (!indexMap) {
-        indexMap = new Map<string, number>();
-        for (let index = 0; index < cues.length; index += 1) {
-            const key = normalizeVideoCaptionText(cues[index]!.text);
-            if (!indexMap.has(key)) indexMap.set(key, index);
-        }
-        cueIndexByTimeline.set(cues, indexMap);
+function getCueIndexMap(cues: readonly VideoSubtitleCue[]): TimelineIndex {
+    let index = cueIndexByTimeline.get(cues);
+    if (!index) {
+        const byCue = new Map<VideoSubtitleCue, number>();
+        const byText = new Map<string, number>();
+        cues.forEach((cue, position) => {
+            byCue.set(cue, position);
+            const text = normalizeVideoCaptionText(cue.text);
+            // DOM 回退只有原文，遇到歧义不要擅自使用第一次出现的语境。
+            byText.set(text, byText.has(text) ? -1 : position);
+        });
+        index = {byCue, byText};
+        cueIndexByTimeline.set(cues, index);
     }
-    return indexMap;
+    return index;
+}
+
+export interface VideoCueIdentity {
+    readonly key: string;
+    context(): string | undefined;
+}
+
+/** 时间轴按不可变快照发布；摘要只算一次。按位置区分同文台词，且导出副本可复用播放缓存。
+ * 仅在真正开始翻译时生成有界上下文，不在整个时间轴上预生成或保留提示词。 */
+export function identifyVideoCue(cues: readonly VideoSubtitleCue[], cue: VideoSubtitleCue): VideoCueIdentity | undefined {
+    const index = getCueIndexMap(cues);
+    const position = index.byCue.get(cue);
+    if (position === undefined) return undefined;
+    index.digest ??= sha256Hex(JSON.stringify(cues.map(item => [item.startMs, item.durationMs, item.text])));
+    return {
+        key: `cue:${index.digest}:${position}`,
+        context: () => buildAdjacentVideoSubtitleContext(cues, cue.text, cue),
+    };
 }
 
 function getMemoizedVideoMaterialId(href: string): string | null {
@@ -79,11 +106,11 @@ function formatCueTime(ms: number): string {
     return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-export function buildAdjacentVideoSubtitleContext(cues: readonly VideoSubtitleCue[], source: string): string | undefined {
+export function buildAdjacentVideoSubtitleContext(cues: readonly VideoSubtitleCue[], source: string, cue?: VideoSubtitleCue): string | undefined {
     if (cues.length <= 1) return undefined;
-    const normalized = normalizeVideoCaptionText(source);
-    const currentIndex = getCueIndexMap(cues).get(normalized);
-    if (currentIndex === undefined) return undefined;
+    const index = getCueIndexMap(cues);
+    const currentIndex = cue ? index.byCue.get(cue) : index.byText.get(normalizeVideoCaptionText(source));
+    if (currentIndex === undefined || currentIndex < 0) return undefined;
     const start = Math.max(0, currentIndex - 6);
     const end = Math.min(cues.length, currentIndex + 7);
     const windowCues = cues.slice(start, end).map((cue, offset) => ({
@@ -117,11 +144,12 @@ export function translateVideoSubtitleWithMemory(
     signal: AbortSignal | undefined,
     sourceLanguage: string | undefined,
     ports: VideoSubtitleMemoryTranslatorPorts,
+    identity?: VideoCueIdentity,
 ): Promise<string> {
     const targetLanguage = ports.getTargetLanguage();
     if (isVideoSubtitleInTargetLanguage(text, targetLanguage)) return Promise.resolve(text);
     const dispatchProvider = (): Promise<string> => {
-        const subtitleContext = buildAdjacentVideoSubtitleContext(ports.getCues(), text);
+        const subtitleContext = identity ? identity.context() : buildAdjacentVideoSubtitleContext(ports.getCues(), text);
         return subtitleContext
             ? ports.translate(text, signal, sourceLanguage, {subtitleContext})
             : ports.translate(text, signal, sourceLanguage);
