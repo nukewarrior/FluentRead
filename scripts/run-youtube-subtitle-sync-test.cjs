@@ -14,7 +14,7 @@ const arg = (name, fallback) => {
   return index < 0 ? fallback : process.argv[index + 1];
 };
 const suite = arg('suite', 'sync');
-assert.ok(['sync', 'original-only', 'playback-state'].includes(suite), `Unknown suite: ${suite}`);
+assert.ok(['sync', 'original-only', 'playback-state', 'cold-open'].includes(suite), `Unknown suite: ${suite}`);
 const extensionDir = path.resolve(arg('extension-dir', '.output/chrome-mv3'));
 const artifacts = path.resolve(arg('artifacts-dir', '/private/tmp/fluentread-youtube-sync'));
 const helperPath = arg('focus-safe-helper', path.join(__dirname, 'testing/focus-safe-browser.cjs'));
@@ -158,9 +158,9 @@ let launchAttempted = false;
       panelDisplay: panel && getComputedStyle(panel).display};
   });
   const waitTranslation = text => page.waitForFunction(text => document.querySelector('#fluent-read-video-subtitle')?.textContent === text, text, {timeout: 10000});
-  const publishTrack = () => page.evaluate(events => window.postMessage({source: 'fluent-read', type: 'fluent-read-youtube-timedtext',
+  const publishTrack = (events = suite === 'original-only' ? cues.slice(0, 3) : cues) => page.evaluate(events => window.postMessage({source: 'fluent-read', type: 'fluent-read-youtube-timedtext',
     url: 'https://www.youtube.com/api/timedtext?v=fluentread-sync-fixture&lang=en', responseText: JSON.stringify({events})}, location.origin),
-  suite === 'original-only' ? cues.slice(0, 3) : cues);
+  events);
   const finish = async () => {
     report.requests = await worker.evaluate(() => globalThis.fixtureRequests);
     await diagnostics.flush();
@@ -168,6 +168,32 @@ let launchAttempted = false;
     report.success = report.checks.every(c => c.pass) && report.errors.length === 0;
     assert.equal(report.success, true, JSON.stringify(report.checks.filter(c => !c.pass)));
   };
+  if (suite === 'cold-open') {
+    const opening = 'Sea otters have strong teeth.';
+    const cc = page.locator('.ytp-subtitles-button');
+    await cc.evaluate(button => button.setAttribute('aria-pressed', 'false'));
+    await publishTrack(cues.slice(0, 2).map(cue => ({...cue, tStartMs: cue.tStartMs + 18000})));
+    await page.waitForTimeout(400);
+    check('A cold, paused page does not translate when native CC is off',
+      (await worker.evaluate(() => globalThis.fixtureRequests.length)) === 0);
+    await cc.evaluate(button => button.setAttribute('aria-pressed', 'true'));
+    const deadline = Date.now() + 5000;
+    while (!(await worker.evaluate(() => globalThis.fixtureRequests.length)) && Date.now() < deadline) {
+      await page.waitForTimeout(30);
+    }
+    const first = await worker.evaluate(() => globalThis.fixtureRequests[0]);
+    const before = await sample();
+    check('The first request starts at time zero without waiting for native text or play',
+      first === opening && before.time === 0 && !before.native && !before.translation);
+    // Let the mocked provider result reach the paused content script before advancing the player.
+    await page.waitForTimeout(350);
+    await setCaption(18.2, opening);
+    await waitTranslation(translations[opening]);
+    check('The first bilingual line consumes the warm result without requesting it again',
+      (await worker.evaluate(() => globalThis.fixtureRequests.filter(text => text === 'Sea otters have strong teeth.').length)) === 1);
+    await finish();
+    return;
+  }
   if (suite === 'playback-state') {
     const cc = page.locator('.ytp-subtitles-button');
     const status = page.locator('[data-fr-youtube-playback-status]');

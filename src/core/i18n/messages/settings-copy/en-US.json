@@ -150,7 +150,7 @@
     "settings.selection.triggerAdvanced": "Timing",
     "settings.selection.instructionsTitle": "Custom instructions",
     "settings.video.youtubeExperiments": "Experimental YouTube subtitles",
-    "settings.video.youtubeSemantic": "Resegment English auto-captions",
+    "settings.video.youtubeSemantic": "Resegment YouTube English auto-captions",
     "settings.video.youtubeSemanticDescription": "Join fragmented sentences without changing manually authored captions.",
     "settings.video.youtubeBatch": "AI batch pretranslation",
     "settings.video.youtubeBatchDescription": "Prioritize the current caption and pretranslate upcoming captions in small batches with supported AI services.",

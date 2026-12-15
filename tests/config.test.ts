@@ -23,21 +23,25 @@ describe('工具栏点击行为配置', () => {
         }
     });
 });
-describe('YouTube 字幕实验配置', () => {
-    it('默认关闭、拒绝非布尔存档，并且两个开关可独立持久化', () => {
+describe('YouTube 字幕配置', () => {
+    it('断句默认开启、批译默认关闭，并可独立保存显式关闭', () => {
         const defaults = new Config();
-        expect(defaults.videoSubtitleYoutubeSemanticSegmentation).toBe(false);
+        expect(defaults.videoSubtitleYoutubeSemanticSegmentation).toBe(true);
         expect(defaults.videoSubtitleYoutubeBatchTranslation).toBe(false);
         const malformed = normalizeConfig({videoSubtitleYoutubeSemanticSegmentation: 'true',
             videoSubtitleYoutubeBatchTranslation: 1} as never);
-        expect(malformed.videoSubtitleYoutubeSemanticSegmentation).toBe(false);
+        expect(malformed.videoSubtitleYoutubeSemanticSegmentation).toBe(true);
         expect(malformed.videoSubtitleYoutubeBatchTranslation).toBe(false);
         const semantic = normalizeConfig(JSON.parse(JSON.stringify(normalizeConfig({
             videoSubtitleYoutubeSemanticSegmentation: true,
         }))));
         expect(semantic.videoSubtitleYoutubeSemanticSegmentation).toBe(true);
         expect(semantic.videoSubtitleYoutubeBatchTranslation).toBe(false);
-        const batch = normalizeConfig({videoSubtitleYoutubeBatchTranslation: true});
+        expect(normalizeConfig({}).videoSubtitleYoutubeSemanticSegmentation).toBe(true);
+        const batch = normalizeConfig(JSON.parse(JSON.stringify(normalizeConfig({
+            videoSubtitleYoutubeBatchTranslation: true,
+            videoSubtitleYoutubeSemanticSegmentation: false,
+        }))));
         expect(batch.videoSubtitleYoutubeBatchTranslation).toBe(true);
         expect(batch.videoSubtitleYoutubeSemanticSegmentation).toBe(false);
     });

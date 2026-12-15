@@ -115,3 +115,112 @@ describe('YouTube experimental English ASR playback timeline', () => {
     expect(segment(timed)).toBe(timed);
   });
 });
+
+describe('YouTube English ASR clause boundaries before translation', () => {
+  // Artificial JSON3 recording: event breaks are selected by the rolling display, not by sentence.
+  function rolling(lines: string[]) {
+    let position = 100;
+    const events = lines.map((line) => {
+      const tStartMs = position;
+      const segs = line.split(' ').map((word, i) => ({utf8: (i ? ' ' : '') + word, tOffsetMs: i * 300}));
+      position += segs.length * 300;
+      return {tStartMs, dDurationMs: segs.length * 300 + 650, segs};
+    });
+    const response = validateYoutubeTimedTextMessage({source: 'fluent-read', type: 'fluent-read-youtube-timedtext',
+      url: asr, responseText: JSON.stringify({events})}, 'https://www.youtube.com/watch?v=demo')!;
+    expect(response.cues.map(c => c.text)).toEqual(lines);
+    return response.cues;
+  }
+
+  it('backs up from a dangling predicate to a complete clause at a real intra-event timestamp', () => {
+    // The old greedy 20-word cut ended in "the results were" / "completely different".
+    const input = rolling(['we trained the model', 'on a small data set but when',
+      'we tried it on real traffic the', 'results were completely different']);
+    const output = segment(input);
+    expect(output).toEqual([
+      {...cue('we trained the model on a small data set', 100, 2700), sourceCueIndices: [0, 1]},
+      {...cue('but when we tried it on real traffic the results were completely different', 2800, 4550),
+        sourceCueIndices: [1, 2, 3]},
+    ]);
+    expect(output.map(c => c.text).join(' ')).toBe(input.map(c => c.text).join(' '));
+    expect(segment(input, base)).toBe(input);
+  });
+
+  it('prefers a balanced condition and its consequence to an orphaned "at startup" tail', () => {
+    const input = rolling(['if you want to speed up your', 'computer the first thing you should',
+      'do is check the programs that', 'run at startup']);
+    expect(segment(input).map(c => c.text)).toEqual(['if you want to speed up your computer',
+      'the first thing you should do is check the programs that run at startup']);
+  });
+
+  it('keeps speaker markers attached, without translating a marker by itself or mixing speakers', () => {
+    const lines = ['>> how are you doing today?', ">> I'm doing fine thanks"];
+    const original = rolling(lines);
+    expect(segment(original).map(c => c.text)).toEqual(lines);
+    const multiple = rolling(['>> how are you', "doing today? >> I'm doing fine thanks"]);
+    expect(segment(multiple).map(c => c.text)).toEqual(lines);
+  });
+
+  it('respects clause transitions even without punctuation; does not turn short lists into captions', () => {
+    expect(segment(rolling(['first we need to turn off the', 'power and then we can safely',
+      'remove the cover and replace', 'the battery'])).map(c => c.text)).toEqual([
+      'first we need to turn off the power', 'and then we can safely remove the cover and replace the battery']);
+    expect(segment(rolling(['we need salt and', 'pepper for this dish'])).map(c => c.text)).toEqual([
+      'we need salt and pepper for this dish']);
+    expect(segment([cue('we can see it now', 0, 1900), cue('everything works as expected', 2370, 1500)]))
+      .toHaveLength(2);
+  });
+
+  it('retains true event starts through the 14-word normalization pass and reuses the dry track on opt-out', () => {
+    const words = 'we finally got the server running but when we tried to connect from another computer it kept timing out'.split(' ');
+    const original = finalizeVideoSubtitleCues(words.map((word, i) => cue(word, 300 * i, 300)));
+    expect(original).toHaveLength(2);
+    expect(segment(original).map(c => [c.text, c.startMs])).toEqual([
+      ['we finally got the server running', 0], ['but when we tried to connect from another computer it kept timing out', 1800]]);
+    expect(getYoutubeSemanticCues(original, asr, false)).toBe(original);
+  });
+
+  it('isolates unreliable rolling marks, preserves leading-space offsets and leaves untimed prose indivisible', () => {
+    const input = finalizeVideoSubtitleCues(parseYoutubeTimedTextResponse(JSON.stringify({events: [
+      {tStartMs: 0, dDurationMs: 3000, segs: [{utf8: 'Intro.'}, {utf8: ' Welcome.', tOffsetMs: 2300}]},
+      {tStartMs: 1800, dDurationMs: 2700, segs: [{utf8: '  The server is down.'}, {utf8: ' Here is', tOffsetMs: 1500}]},
+      {tStartMs: 4500, dDurationMs: 1500, segs: [{utf8: 'how to fix it.'}]},
+    ]})));
+    expect(segment(input)).toEqual([
+      {...cue('Intro. Welcome.', 0, 1800), sourceCueIndices: [0]},
+      {...cue('The server is down.', 1800, 1500), sourceCueIndices: [1]},
+      {...cue('Here is how to fix it.', 3300, 2700), sourceCueIndices: [1, 2]},
+    ]);
+  });
+});
+
+it('uses nested word offsets during a stream merge and skips irreconcilable normalization', () => {
+  const nested = finalizeVideoSubtitleCues(parseYoutubeTimedTextResponse(JSON.stringify({events: [
+    {tStartMs: 0, dDurationMs: 800, segs: [{utf8: 'the server'}]},
+    {tStartMs: 800, dDurationMs: 600, segs: [{utf8: 'was'}]},
+    {tStartMs: 1400, dDurationMs: 700, segs: [{utf8: 'still'}]},
+    {tStartMs: 2100, dDurationMs: 700, segs: [{utf8: 'down'}, {utf8: ' but', tOffsetMs: 300}]},
+    {tStartMs: 2800, dDurationMs: 1600, segs: [{utf8: 'we were able to recover.'}]},
+  ]})));
+  expect(nested).toHaveLength(1);
+  expect(segment(nested).map(c => [c.text, c.startMs])).toEqual([
+    ['the server was still down', 0], ['but we were able to recover.', 2400]]);
+  const multiline = finalizeVideoSubtitleCues([cue('the\nserver', 0), cue('was', 1000), cue('still', 2000)]);
+  expect(segment(multiline)).toBe(multiline);
+});
+
+it('abandons an oversized split whether the excess occurs before a later sentence or at the tail', () => {
+  const beginning = Array.from({length: 19999}, (_, i) => cue('Already done.', i * 1000));
+  const make = (text: string) => parseYoutubeTimedTextResponse(JSON.stringify({events: [
+    {tStartMs: 19999000, dDurationMs: 6500, segs: text.split(' ').map((word, i) =>
+      ({utf8: (i ? ' ' : '') + word, tOffsetMs: i * 250}))},
+  ]}));
+  for (const ending of [
+    'we have enough light but we need more time',
+    'we have enough light but we need more time. Next.',
+    'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty more',
+  ]) {
+    const input = [...beginning, ...make(ending)];
+    expect(segment(input)).toBe(input);
+  }
+});

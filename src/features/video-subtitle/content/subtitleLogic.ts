@@ -222,6 +222,25 @@ export function selectVideoSubtitleCueAtOffset(cues: readonly VideoSubtitleCue[]
   return active;
 }
 
+/** 片头或跳转落在空档时，以接下来的三句为限扩展常规窗口，最长提前一分钟。
+ * 仅用于已验证的有序 YouTube 时间轴；不更改实际播放时钟、倍速或 cue。
+ */
+export function youtubeLeadWindowMs(cues: readonly VideoSubtitleCue[], currentMs: number, windowMs: number, playbackRate: number): number {
+  if (!Number.isFinite(currentMs)) return windowMs;
+  const index = getSortedCueIndex(cues);
+  if (!index) return windowMs;
+  const next = upperBound(index.starts, currentMs);
+  if (next > 0 && index.maxExactEnds[next - 1]! > currentMs) return windowMs;
+  const rate = Number.isFinite(playbackRate) && playbackRate > 1 ? playbackRate : 1;
+  let span = windowMs;
+  for (let i = next; i < Math.min(index.length, next + 3); i += 1) {
+    const until = index.starts[i]! - currentMs;
+    if (until > 60_000) break;
+    span = Math.max(span, Math.ceil(until / rate));
+  }
+  return span;
+}
+
 /** 当前句独占首位；调用者以新数组发布轨道更新，播放头未跨过边界时复用上次选句。 */
 export class VideoSubtitlePretranslationWindow {
   private previous?: {

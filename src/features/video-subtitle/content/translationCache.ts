@@ -142,7 +142,7 @@ export class VideoTranslationCache {
   }
 
   primeUpcoming(cues: readonly VideoSubtitleCue[], currentMs: number, windowMs: number, playbackRate: number,
-    request: (source: string, prefetch: boolean, cue: VideoSubtitleCue) => Promise<string>): void {
+    request: (source: string, prefetch: boolean, cue: VideoSubtitleCue) => Promise<string>, warmLead = false): void {
     const selected = this.pretranslationWindow.select(cues, currentMs, windowMs, playbackRate, this.cueKey);
     if (selected !== this.lastPrimedSelected) {
       this.lastPrimedSelected = selected;
@@ -174,6 +174,8 @@ export class VideoTranslationCache {
       const prefetch = cue.startMs > currentMs;
       if (prefetch && (deferTail || this.inFlightVideoTranslations.has(key))) continue;
       void request(cue.text, prefetch, cue).catch(() => undefined);
+      // 支持合批的预取在微任务中成组；让空档后的第一句单独出发，避免等整批译完。
+      if (warmLead && index === 0 && prefetch) this.translationScheduler.isolateLead(key);
     }
   }
 

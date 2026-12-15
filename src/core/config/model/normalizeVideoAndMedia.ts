@@ -63,7 +63,8 @@ export function normalizeVideoAndMediaConfig(normalized: Config, source: Partial
     if (!['bilingual', 'translation-only', 'original-only'].includes(normalized.videoSubtitleDisplayMode)) {
         normalized.videoSubtitleDisplayMode = 'bilingual';
     }
-    normalized.videoSubtitleYoutubeSemanticSegmentation = source.videoSubtitleYoutubeSemanticSegmentation === true;
+    // 新安装默认优化断句；保留已保存的开关，避免升级覆盖用户选择。
+    normalized.videoSubtitleYoutubeSemanticSegmentation = source.videoSubtitleYoutubeSemanticSegmentation !== false;
     normalized.videoSubtitleYoutubeBatchTranslation = source.videoSubtitleYoutubeBatchTranslation === true;
     if (typeof normalized.videoSubtitleModeHotkeyEnabled !== 'boolean') {
         normalized.videoSubtitleModeHotkeyEnabled = false;

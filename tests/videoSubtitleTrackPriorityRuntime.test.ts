@@ -2719,3 +2719,118 @@ describe('YouTube CC lifecycle with the actual mounted runtime', () => {
     expect(ports.translate).not.toHaveBeenCalled();
   });
 });
+
+describe('YouTube first-screen translation warm-up through the mounted extension', () => {
+  it('prepares the first three machine translations in a silent title card before play or any caption DOM text', async () => {
+    Object.assign(ports.config, {videoService: services.microsoft, videoPreferHumanSubtitles: false, personalCorrectionsEnabled: false});
+    const f = fixture(undefined, 'youtube');
+    f.video.currentTime = 0;
+    const first = deferred<string>();
+    const cues = Array.from({length: 4}, (_, i) => ({startMs: 18_000 + i * 2_000, durationMs: 2_000, text: 'The first sentence number ' + i + '.'}));
+    ports.translate.mockImplementationOnce(() => first.promise);
+    f.start(); f.emitTimedText(cues); await settle();
+    expect(f.video.paused).toBe(true);
+    expect(ports.translate.mock.calls.map(([source]) => source)).toEqual(cues.slice(0, 3).map(cue => cue.text));
+    expect(f.displayed().source || '').toBe('');
+    expect(f.displayed().translated || '').toBe('');
+    await vi.advanceTimersByTimeAsync(500);
+    first.resolve('开场白'); await settle();
+    f.video.currentTime = 17.999; f.emitVideo('timeupdate');
+    expect(f.displayed().translated || '').toBe('');
+    f.video.currentTime = 18; f.setCaption('The first'); f.emitVideo('timeupdate');
+    expect(f.displayed()).toMatchObject({source: cues[0]!.text, translated: '开场白'});
+    expect(f.callsFor(cues[0]!.text)).toBe(1);
+    f.video.currentTime = 20; f.setCaption(cues[1]!.text); f.emitVideo('timeupdate');
+    expect(f.displayed().translated).toBe(translation(cues[1]!.text));
+  });
+
+  it('splits the first AI translation from the slower upcoming batch while the playback clock has not reached speech', async () => {
+    Object.assign(ports.config, {videoSubtitleYoutubeBatchTranslation: true, videoService: services.deepseek,
+      videoPreferHumanSubtitles: false, personalCorrectionsEnabled: false});
+    const f = fixture(undefined, 'youtube');
+    const delayedBatch = deferred<string[]>();
+    ports.batch.mockReset().mockReturnValue(delayedBatch.promise);
+    f.video.currentTime = 0;
+    const cues = Array.from({length: 5}, (_, i) => ({startMs: 1_500 + i * 2_000, durationMs: 2_000, text: 'This is line number ' + i + '.'}));
+    f.start(); f.emitTimedText(cues); await settle();
+    expect(ports.translate.mock.calls.map(([text]) => text)).toEqual([cues[0]!.text]);
+    expect(ports.batch.mock.calls.map(([texts]) => texts)).toEqual([cues.slice(1).map(cue => cue.text)]);
+    expect(f.displayed().translated || '').toBe('');
+    f.video.currentTime = 1.5; f.setCaption('This is'); f.emitVideo('timeupdate');
+    expect(f.displayed()).toMatchObject({source: cues[0]!.text, translated: translation(cues[0]!.text)});
+    delayedBatch.resolve(cues.slice(1).map(cue => translation(cue.text))); await settle();
+    expect(f.callsFor(cues[0]!.text)).toBe(1);
+  });
+
+  it('waits for a late CC control, cancels on seek and reacquires the upcoming line in the new gap', async () => {
+    Object.assign(ports.config, {videoService: services.microsoft, videoPreferHumanSubtitles: false, personalCorrectionsEnabled: false});
+    const f = fixture(undefined, 'youtube');
+    const cc = f.player.querySelector('.ytp-subtitles-button')!; cc.remove();
+    const active = deferred<string>();
+    ports.translate.mockImplementationOnce(() => active.promise);
+    const initial = 'The initial sentence.', jumped = 'After seeking to a new chapter.';
+    f.video.currentTime = 0;
+    f.start(); f.emitTimedText([{startMs: 18_000, durationMs: 2_000, text: initial}, {startMs: 80_000, durationMs: 2_000, text: jumped}]);
+    await settle();
+    expect(ports.translate).not.toHaveBeenCalled();
+    cc.setAttribute('aria-pressed', 'false'); f.player.querySelector('.ytp-right-controls')!.append(cc); await settle();
+    expect(ports.translate).not.toHaveBeenCalled();
+    cc.setAttribute('aria-pressed', 'true'); await settle();
+    expect(ports.translate).toHaveBeenCalledTimes(1);
+    const firstSignal = ports.translate.mock.calls[0]![1] as AbortSignal;
+    expect(firstSignal.aborted).toBe(false);
+    f.video.currentTime = 55; f.emitVideo('seeking'); f.emitVideo('seeked'); await settle();
+    expect(firstSignal.aborted).toBe(true);
+    expect(f.callsFor(jumped)).toBe(1);
+    active.resolve('错位的旧译文'); await settle();
+    expect(f.displayed().translated || '').toBe('');
+    f.video.currentTime = 80; f.setCaption(jumped); f.emitVideo('timeupdate');
+    expect(f.displayed().translated).toBe(translation(jumped));
+  });
+
+  it('renders the complete English ASR line on time before the native container exists, then fills in a late translation', async () => {
+    Object.assign(ports.config, {videoSubtitleYoutubeSemanticSegmentation: true, videoPreferHumanSubtitles: false, personalCorrectionsEnabled: false});
+    const f = fixture(undefined, 'youtube');
+    f.document.querySelector('#ytp-caption-window-container')!.remove();
+    f.video.currentTime = 0;
+    const pending = deferred<string>();
+    ports.translate.mockImplementationOnce(() => pending.promise);
+    f.start(); f.emitTimedText([
+      {startMs: 1200, durationMs: 1000, text: 'Today we need'},
+      {startMs: 2200, durationMs: 1200, text: 'a new plan.'},
+    ], 'https://www.youtube.com/api/timedtext?v=cue-proof&lang=en&kind=asr'); await settle();
+    const source = 'Today we need a new plan.';
+    expect(f.callsFor(source)).toBe(1);
+    f.video.currentTime = 1.199; f.emitVideo('timeupdate');
+    expect(f.displayed().source || '').toBe('');
+    expect(f.displayed().translated || '').toBe('');
+    f.video.currentTime = 1.2; f.emitVideo('timeupdate');
+    expect(f.displayed()).toMatchObject({source, translated: ''});
+    pending.resolve('今天我们需要新方案。'); await settle();
+    expect(f.displayed()).toMatchObject({source, translated: '今天我们需要新方案。'});
+    f.video.currentTime = 3.4; f.emitVideo('timeupdate');
+    expect(f.displayed().source || '').toBe('');
+    expect(f.displayed().translated || '').toBe('');
+    expect(f.callsFor(source)).toBe(1);
+  });
+
+  it('does not warm hidden subtitles or follow a late response to another video', async () => {
+    Object.assign(ports.config, {videoSubtitleVisible: false, videoPreferHumanSubtitles: false, personalCorrectionsEnabled: false});
+    const f = fixture(undefined, 'youtube');
+    const active = deferred<string>();
+    ports.translate.mockImplementationOnce(() => active.promise);
+    f.video.currentTime = 0;
+    const cues = [{startMs: 18_000, durationMs: 2_000, text: 'Opening line from the old movie.'}];
+    f.start(); f.emitTimedText(cues); await vi.advanceTimersByTimeAsync(1000);
+    expect(ports.translate).not.toHaveBeenCalled();
+    f.changeConfig({videoSubtitleVisible: true}); await settle();
+    expect(ports.translate).toHaveBeenCalledTimes(1);
+    const firstSignal = ports.translate.mock.calls[0]![1] as AbortSignal;
+    f.window.location.href = 'https://www.youtube.com/watch?v=next-video2';
+    f.document.dispatchEvent(new f.window.Event('yt-navigate-finish')); await settle();
+    expect(firstSignal.aborted).toBe(true);
+    active.resolve('旧视频译文'); f.emitTimedText(cues); await settle();
+    expect(f.displayed().translated || '').toBe('');
+    expect(ports.translate).toHaveBeenCalledTimes(1);
+  });
+});

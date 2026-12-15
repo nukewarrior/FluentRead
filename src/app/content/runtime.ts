@@ -199,6 +199,7 @@ export async function startContentApp(ctx: ContentScriptContext,
     pageAvailability = createContentPageAvailabilityRuntime({
         isEnabled: isPageRuntimeEnabled, isPageFeaturesActive: () => featureController !== null,
         isVideoPage: () => import.meta.env.BROWSER !== 'userscript' && isDedicatedVideoPage(window.location),
+        shouldMountVideoEarly: () => /(^|\.)youtube(?:-nocookie)?\.com$/i.test(window.location.hostname),
         shouldAutomaticallyTranslate: () => siteRules.shouldAutoTranslate(window.location.href)
             && !shouldSkipAutoTranslationForExcludedPageLanguage(document, config.excludedLanguages),
         getPageIdentity: () => window.location.href, isFullPageTranslationActive,

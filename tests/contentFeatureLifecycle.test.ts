@@ -420,6 +420,33 @@ describe('content 页面总开关与 SPA 路由生命周期', () => {
         expect(unmount).toHaveBeenCalledOnce();
     });
 
+    it('在附加页面功能尚未激活完成时就开始挂载字幕，完成后不重复挂载', async () => {
+        const activation = deferred<void>();
+        let active = false;
+        const mount = vi.fn(() => vi.fn());
+        const runtime = createContentPageAvailabilityRuntime({
+            isEnabled: () => true,
+            isPageFeaturesActive: () => active,
+            isVideoPage: () => true,
+            shouldMountVideoEarly: () => true,
+            shouldAutomaticallyTranslate: () => false,
+            isFullPageTranslationActive: () => false,
+            setMainWorldBridgesEnabled: vi.fn(),
+            activatePageFeatures: async () => {
+                active = true;
+                await activation.promise;
+            },
+            disposePageFeatures: vi.fn(),
+            mountVideoSubtitle: mount,
+            autoTranslate: vi.fn(),
+        });
+        const activating = runtime.reconcile();
+        await vi.waitFor(() => expect(mount).toHaveBeenCalledOnce());
+        activation.resolve();
+        await activating;
+        expect(mount).toHaveBeenCalledOnce();
+    });
+
     it('总开关在 deferred activation 中关闭会立即回收 bridge、视频和页面功能', async () => {
         let enabled = true;
         let active = false;
@@ -431,6 +458,7 @@ describe('content 页面总开关与 SPA 路由生命周期', () => {
             isEnabled: () => enabled,
             isPageFeaturesActive: () => active,
             isVideoPage: () => true,
+            shouldMountVideoEarly: () => true,
             shouldAutomaticallyTranslate: () => true,
             isFullPageTranslationActive: () => false,
             setMainWorldBridgesEnabled: setBridges,
@@ -450,7 +478,7 @@ describe('content 页面总开关与 SPA 路由生命周期', () => {
         expect(active).toBe(false);
         expect(setBridges).toHaveBeenLastCalledWith(false);
         expect(disposeFeatures).toHaveBeenCalled();
-        expect(disposeVideo).not.toHaveBeenCalled();
+        expect(disposeVideo).toHaveBeenCalledOnce();
 
         activation.resolve();
         await Promise.all([activating, disabling]);

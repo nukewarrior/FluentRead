@@ -91,6 +91,12 @@ export class VideoTranslationScheduler {
         return promise;
     }
 
+    /** 已入队的首句独立翻译，不等邻句的批量响应；仍属于可随 seek 取消的预取。 */
+    isolateLead(key: string): void {
+        const job = this.jobs.get(key);
+        if (job && !job.started) job.singleOnly = true;
+    }
+
     clear(): void {
         const error = createSchedulerAbortError('视频字幕轨道已切换');
         this.waitingCurrentCount = 0;
