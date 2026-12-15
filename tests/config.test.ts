@@ -23,6 +23,16 @@ describe('工具栏点击行为配置', () => {
         }
     });
 });
+describe('YouTube AI 断句设置', () => {
+    it('只有明确开启后才启用，且备份往返保留选项', () => {
+        expect(new Config().videoYoutubeAiSegmentation).toBe(false);
+        expect(normalizeConfig({}).videoYoutubeAiSegmentation).toBe(false);
+        expect(normalizeConfig({videoYoutubeAiSegmentation: 'true'} as never).videoYoutubeAiSegmentation).toBe(false);
+        expect(normalizeConfig(JSON.parse(JSON.stringify(normalizeConfig({
+            videoYoutubeAiSegmentation: true,
+        })))).videoYoutubeAiSegmentation).toBe(true);
+    });
+});
 describe('翻译服务启用状态配置', () => {
     it('全部内置关闭时依次使用已启用自定义或组合，全部关闭的备份仍保留一个默认服务', () => {
         const disabledTranslationServices = options.services.filter(item => !item.disabled).map(item => item.value);

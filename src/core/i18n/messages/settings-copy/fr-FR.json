@@ -150,6 +150,8 @@
     "settings.selection.triggerAdvanced": "Temporisation",
     "settings.selection.instructionsTitle": "Instructions personnalisées",
     "settings.video.advancedAppearance": "Ajuster l’apparence des sous-titres",
+    "settings.video.youtubeAiSegmentation": "Segmentation et prétraduction par IA sur YouTube",
+    "settings.video.youtubeAiSegmentationDescription": "Pour les sous-titres automatiques en anglais des vidéos YouTube à la demande. Le texte est envoyé au service de traduction IA choisi, sans enregistrer le son ni interrompre la lecture.",
     "settings.video.localAiSummary": "Sous-titres IA locaux",
     "settings.image.resourcesTitle": "Ressources de reconnaissance et moteur",
     "settings.image.sitesTitle": "Sites de manga pris en charge",

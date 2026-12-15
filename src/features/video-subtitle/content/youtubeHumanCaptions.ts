@@ -21,6 +21,8 @@ export class YoutubeHumanCaptions {
     private requestUrl = '';
     private visibleRevision = 0;
     /** 供原生轨道避免每秒遍历未变化的人工字幕。 */
+    get loading(): boolean {return !!this.pending && !this.cues.length;}
+    get available(): boolean {return this.cues.length > 0;}
     get revision(): number { return this.visibleRevision; }
     constructor(
         private readonly request: typeof fetch,

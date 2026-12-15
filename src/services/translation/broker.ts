@@ -14,6 +14,7 @@
  * 术语表修订号：经 memoizer 复用，避免重复序列化与哈希。
  */
 
+import {validateVideoAiRequest} from './videoAiSegments';
 import {
     TRANSLATION_REMAINING_BUDGET,
     TRANSLATION_SEGMENT_OBSERVER,
@@ -238,6 +239,13 @@ export function createTranslationBroker(deps: TranslationBrokerDependencies): Tr
         if (selectedService === services.chatgptPlan) {
             const unavailable = getTranslationServiceUnavailableMessage(selectedService);
             if (unavailable) throw Object.assign(new Error(unavailable), {kind: 'bad-request', retryable: false});
+        }
+        if (message.videoAiFirstId !== undefined) {
+            validateVideoAiRequest(message);
+            if (!deps.serviceTypes.isAI(selectedService) || isCompositeTranslationProviderId(selectedService) ||
+                !isPromptBasedAI(current, selectedService, message.modelOverride) || getTranslationImageInput(message)) {
+                throw new Error('视频断句需要支持提示词的 AI 翻译服务');
+            }
         }
         if (isCompositeTranslationProviderId(selectedService)) {
             const profile = getCompositeTranslationProvider(current.compositeTranslationProviders, selectedService);
@@ -578,6 +586,16 @@ export function createTranslationBroker(deps: TranslationBrokerDependencies): Tr
         if (missingCredentialMessage) throw new Error(missingCredentialMessage);
         if (serviceOverride && !deps.serviceTypes.machine.has(serviceOverride) && !deps.serviceTypes.isAI(serviceOverride)) {
             throw new Error('独立翻译服务不可用，请选择已配置的机器翻译或 AI 服务');
+        }
+
+        if (message.videoAiFirstId !== undefined) {
+            // 结构化结果不能走普通纯术语、单句缓存或正文纠错流程；沿用同一调度、取消、凭据和保护边界。
+            const value = await providerTransport.callProviderWithinDeadline(execution, attachTranslationProviderConfig({
+                ...message, sourceLanguage, targetLanguage, thinkingOverride: execution.thinking,
+                requestTimeoutMs: getRemainingDeadlineMs(providerDeadline, now),
+            }, current));
+            if (typeof value !== 'string') throw new TypeError('视频 AI 断句响应无效');
+            return value;
         }
 
         // 纯术语留在本地。混合批次从摘要、缓存和 provider 链路移除这些槽，结束时按原位置填回。

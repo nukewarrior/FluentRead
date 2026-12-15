@@ -217,6 +217,7 @@ const VISIBLE_FIELDS: Record<string, string> = {
     videoBilibiliEnabled: '在 B 站启用视频字幕',
     videoMeetingAutoEnabled: '会议平台自动开启双语字幕',
     videoPreferHumanSubtitles: '优先使用人工字幕',
+    videoYoutubeAiSegmentation: 'YouTube AI 断句与预译',
     videoSubtitleVisible: '显示视频字幕',
     videoSubtitleModeHotkeyEnabled: '视频字幕显示模式快捷键',
     videoSubtitleModeHotkey: '视频字幕模式切换组合键',

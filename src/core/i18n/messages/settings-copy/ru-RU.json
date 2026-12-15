@@ -150,6 +150,8 @@
     "settings.selection.triggerAdvanced": "Задержка",
     "settings.selection.instructionsTitle": "Пользовательские инструкции",
     "settings.video.advancedAppearance": "Тонкая настройка субтитров",
+    "settings.video.youtubeAiSegmentation": "Разбиение и предзагрузка перевода YouTube с ИИ",
+    "settings.video.youtubeAiSegmentationDescription": "Только для английских автосубтитров видео YouTube по запросу. Текст отправляется в выбранный сервис ИИ-перевода без записи звука и остановки воспроизведения.",
     "settings.video.localAiSummary": "Локальные ИИ-субтитры",
     "settings.image.resourcesTitle": "Ресурсы распознавания и движок",
     "settings.image.sitesTitle": "Поддерживаемые сайты манги",

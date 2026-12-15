@@ -504,6 +504,7 @@ export function getVideoTranslationConfigFingerprint(value: Config): string {
     from: value.from,
     videoSourceLanguage: value.videoSourceLanguage,
     videoPreferHumanSubtitles: value.videoPreferHumanSubtitles,
+    videoYoutubeAiSegmentation: value.videoYoutubeAiSegmentation,
     glossaryRevision: readGlossaryRevision(value.glossaryLibraries, value.glossaryEnabled),
     videoGlossaryIds: value.videoGlossaryIds,
     to: value.to,

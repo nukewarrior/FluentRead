@@ -1,0 +1,55 @@
+name: YouTube AI subtitle preview
+
+on:
+  push:
+    branches: [youtube-ai-subtitle-timeline]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: youtube-ai-timeline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chrome-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Prepare extension
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm rebuild esbuild
+          pnpm exec wxt prepare
+      - name: Run the subtitle and configuration regressions
+        run: pnpm exec vitest run --maxWorkers=2 tests/youtubeAiTimeline.test.ts tests/videoSubtitleTrackPriorityRuntime.test.ts tests/youtubeSubtitleData.test.ts tests/config.test.ts tests/contentFeatureLifecycle.test.ts
+      - name: Build Chrome extension
+        run: pnpm build
+      - name: Install isolated test browser
+        run: |
+          npm install --prefix "$RUNNER_TEMP/fluentread-browser" --no-audit --no-fund --ignore-scripts playwright@1.57.0
+          node "$RUNNER_TEMP/fluentread-browser/node_modules/playwright/cli.js" install --with-deps chromium
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
+      - name: Exercise the built extension against the controlled YouTube fixture
+        run: |
+          browser="$(node -e 'process.stdout.write(require(process.argv[1]).chromium.executablePath())' "$RUNNER_TEMP/fluentread-browser/node_modules/playwright")"
+          node scripts/run-youtube-subtitle-sync-test.cjs --suite ai-timeline --headless \
+            --browser-path "$browser" --playwright-root "$RUNNER_TEMP/fluentread-browser" \
+            --ffmpeg "$(command -v ffmpeg)" --artifacts-dir "$RUNNER_TEMP/fluentread-ai-report"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: youtube-ai-timeline-fixture-result
+          path: |
+            ${{ runner.temp }}/fluentread-ai-report/report.json
+            ${{ runner.temp }}/fluentread-ai-report/runtime-diagnostics.json
+          if-no-files-found: ignore
+          retention-days: 3

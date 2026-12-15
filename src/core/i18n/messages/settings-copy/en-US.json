@@ -150,6 +150,8 @@
     "settings.selection.triggerAdvanced": "Timing",
     "settings.selection.instructionsTitle": "Custom instructions",
     "settings.video.advancedAppearance": "Fine-tune subtitle appearance",
+    "settings.video.youtubeAiSegmentation": "YouTube AI segmentation and pretranslation",
+    "settings.video.youtubeAiSegmentationDescription": "For English automatic captions on YouTube on-demand videos. Sends caption text to your selected video AI translation service for sentence breaks and early translations, without capturing audio or pausing playback.",
     "settings.video.localAiSummary": "Local AI subtitles",
     "settings.image.resourcesTitle": "Recognition resources & backend",
     "settings.image.sitesTitle": "Supported manga sites",

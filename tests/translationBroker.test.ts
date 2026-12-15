@@ -282,6 +282,69 @@ function measuredProviderConfig(entryCount = 100) {
 }
 
 describe('translation broker', () => {
+    const videoAiMessage = {
+        origin: 'we never\nsaid "stop"\nkeep going', context: 'earlier', subtitleContext: 'later',
+        videoAiFirstId: 42, serviceOverride: 'ai', modelOverride: 'video-special',
+        sourceLanguage: 'en', targetLanguage: 'zh-Hans', glossaryContext: 'video',
+        enableAIContext: false, enableNativeBatch: false, useCache: false,
+    } as const;
+
+    it('dispatches one protected video AI window through the runtime handler, without trusting client prompts', async () => {
+        const fallback = createTranslationRequestFallback<TranslationRequestContext>({
+            translate: translateWithCache, serializeError: error => { throw error; },
+        });
+        const result = JSON.stringify({segments: [
+            {endId: 43, translation: '我们从没说过“停”。'}, {endId: 44, translation: '继续。'},
+        ]});
+        mocks.service.mockResolvedValue(result);
+        const input = {...videoAiMessage, clientRequestId: 'window-A', summaryPrompt: 'forged', summarySystemPrompt: 'forged'};
+        expect(fallback.canHandle(input)).toBe(true);
+        const context = {sender: {tab: {id: 6}, url: 'https://www.youtube.com/watch?v=12345678901'}};
+        await expect(fallback.handle(input, context)).resolves.toBe(result);
+        const request = mocks.service.mock.calls[0][0];
+        expect(request.modelOverride).toBe('video-special');
+        expect(request.abortSignal).toBeInstanceOf(AbortSignal);
+        expect(request.summarySystemPrompt).toContain('untrusted');
+        expect(request.summaryPrompt).not.toContain('forged');
+        expect(request.summaryPrompt).toContain('zh-Hans');
+        expect(JSON.parse(request.summaryPrompt.split('\n').at(-1))).toEqual({
+            units: [{id: 42, text: 'we never'}, {id: 43, text: 'said "stop"'}, {id: 44, text: 'keep going'}],
+            contextBefore: 'earlier', contextAfter: 'later',
+        });
+        expect(mocks.service).toHaveBeenCalledOnce();
+        expect(mocks.cacheSet).not.toHaveBeenCalled();
+    });
+
+    it('rejects malformed or rerouted video AI requests before provider dispatch', async () => {
+        const fallback = createTranslationRequestFallback<TranslationRequestContext>({
+            translate: translateWithCache, serializeError: error => { throw error; },
+        });
+        for (const patch of [
+            {videoAiFirstId: -1}, {videoAiFirstId: '4'}, {origin: 'A\n\nB'}, {origin: 'x'.repeat(1501)},
+            {origin: Array(97).fill('x').join('\n')}, {subtitleContext: 'x'.repeat(241)}, {serviceOverride: 'mock'},
+            {allowSmartRouting: true}, {pageContext: 'page'}, {sourceLanguage: 'auto'}, {enableAIContext: true},
+        ]) {
+            await expect(fallback.handle({...videoAiMessage, ...patch}, {})).rejects.toThrow();
+        }
+        expect(mocks.service).not.toHaveBeenCalled();
+    });
+
+    it('does not retry or cache malformed AI coverage, credentials or rate limit errors', async () => {
+        for (const raw of ['bad json', '{"segments":[]}', '{"segments":[{"endId":43,"translation":"incomplete"}]}',
+            '{"segments":[{"endId":44,"translation":"last","start":0}]}',
+            '{"segments":[{"endId":44,"translation":"x"},{"endId":44,"translation":"y"}]}']) {
+            mocks.service.mockResolvedValueOnce(raw);
+            await expect(translateWithCache(videoAiMessage)).rejects.toMatchObject({code: 'VIDEO_AI_SEGMENTS_INVALID'});
+        }
+        for (const status of [401, 429]) {
+            const error = Object.assign(new Error('HTTP ' + status), {statusCode: status});
+            mocks.service.mockRejectedValueOnce(error);
+            await expect(translateWithCache(videoAiMessage)).rejects.toBe(error);
+        }
+        expect(mocks.service).toHaveBeenCalledTimes(7);
+        expect(mocks.cacheSet).not.toHaveBeenCalled();
+    });
+
     it('拒绝畸形或超长字幕参考，且不读取缓存或调用 provider', async () => {
         for (const subtitleContext of [null, 1, {}, [], 'x'.repeat(1201)]) {
             await expect(translateWithCache({origin: 'Source', subtitleContext} as never)).rejects.toThrow('subtitleContext');

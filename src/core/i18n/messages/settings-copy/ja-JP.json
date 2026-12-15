@@ -150,6 +150,8 @@
     "settings.selection.triggerAdvanced": "表示タイミング",
     "settings.selection.instructionsTitle": "カスタム指示",
     "settings.video.advancedAppearance": "字幕の外観を微調整",
+    "settings.video.youtubeAiSegmentation": "YouTube の AI 文分割と事前翻訳",
+    "settings.video.youtubeAiSegmentationDescription": "YouTube のオンデマンド動画の英語自動字幕のみが対象です。選択した動画用 AI 翻訳サービスに字幕テキストを送り、文分割と事前翻訳を行います。音声取得や一時停止はしません。",
     "settings.video.localAiSummary": "ローカル AI 字幕認識",
     "settings.image.resourcesTitle": "認識リソースと処理バックエンド",
     "settings.image.sitesTitle": "対応マンガサイト",

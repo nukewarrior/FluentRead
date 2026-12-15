@@ -67,7 +67,7 @@ vi.mock('@/src/core/config/catalog', async (importOriginal) => {
 vi.mock('@/src/services/translation/context', () => ({getPageTranslationContext: mocks.getPageTranslationContext}));
 vi.mock('@/src/core/config/validation', () => ({getMissingCredentialMessage: mocks.getMissingCredentialMessage}));
 
-import {cancelAllTranslations, getTranslationTimeout, translateText, translateTextBatch, translateVideoText} from '@/src/services/translation/client';
+import {cancelAllTranslations, getTranslationTimeout, translateText, translateTextBatch, translateVideoAiSegments, translateVideoText} from '@/src/services/translation/client';
 import {
   createTranslationCancelHandler,
   createTranslationRequestFallback,
@@ -1382,6 +1382,53 @@ describe('translation API request lifecycle performance', () => {
       subtitleContext: '[cue 1] Previous line',
       discourseContext: '[user_confirmed] attention => 注意力',
     }));
+  });
+
+  it('sends only the selected AI video service, model and bounded window without waiting for a page summary', async () => {
+    mocks.config.enableAIContext = true;
+    mocks.config.videoService = 'mock-ai';
+    mocks.config.videoGlossaryIds = ['vid'];
+    const reply = JSON.stringify({segments: [{endId: 15, translation: '你好。'}]});
+    mocks.sendMessage.mockResolvedValue(reply);
+    const input = {units: [{id: 14, text: 'hello'}, {id: 15, text: 'world'}], contextBefore: 'first', contextAfter: 'next'};
+    await expect(translateVideoAiSegments(input)).resolves.toBe(reply);
+    expect(mocks.getPageTranslationContext).not.toHaveBeenCalled();
+    expect(mocks.sendMessage).toHaveBeenCalledOnce();
+    const request = mocks.sendMessage.mock.calls[0][0];
+    expect(request).toMatchObject({
+      origin: 'hello\nworld', context: 'first', subtitleContext: 'next', videoAiFirstId: 14,
+      glossaryContext: 'video', glossaryIds: ['vid'], serviceOverride: 'mock-ai', modelOverride: 'mock-ai-model',
+      sourceLanguage: 'en', targetLanguage: 'zh-Hans', clientRequestId: expect.any(String),
+      enableAIContext: false, enableNativeBatch: false, useCache: false,
+    });
+    for (const key of ['pageContext', 'token', 'apiKeys', 'summaryPrompt']) expect(request).not.toHaveProperty(key);
+  });
+
+  it('rejects non-contiguous video units, disabled AI and overlong context before messaging', async () => {
+    const input = {units: [{id: 3, text: 'hi'}]};
+    await expect(translateVideoAiSegments(input)).rejects.toThrow();
+    mocks.config.videoService = 'mock-ai';
+    await expect(translateVideoAiSegments({...input, contextAfter: 'x'.repeat(241)})).rejects.toThrow();
+    await expect(translateVideoAiSegments({units: [...input.units, {id: 5, text: 'you'}]})).rejects.toThrow();
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending video AI window by request id and does not retry 429', async () => {
+    mocks.config.videoService = 'mock-ai';
+    const input = {units: [{id: 0, text: 'hello'}]};
+    const error = Object.assign(new Error('HTTP 429'), {statusCode: 429, retryable: true});
+    mocks.sendMessage.mockRejectedValueOnce(error);
+    await expect(translateVideoAiSegments(input)).rejects.toThrow(/429/);
+    expect(mocks.sendMessage).toHaveBeenCalledOnce();
+    mocks.sendMessage.mockImplementationOnce(() => new Promise(() => {}));
+    const controller = new AbortController();
+    const pending = translateVideoAiSegments(input, controller.signal);
+    await vi.waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(2));
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({name: 'AbortError'});
+    expect(mocks.sendMessage).toHaveBeenLastCalledWith({
+      type: 'fluentReadTranslationCancel', clientRequestId: mocks.sendMessage.mock.calls[1][0].clientRequestId,
+    });
   });
 
   it('uses the video AI service when resolving and sending page context', async () => {

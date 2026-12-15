@@ -198,6 +198,8 @@ export async function startContentApp(ctx: ContentScriptContext,
     };
     pageAvailability = createContentPageAvailabilityRuntime({
         isEnabled: isPageRuntimeEnabled, isPageFeaturesActive: () => featureController !== null,
+        shouldMountVideoEarly: () => config.videoTranslationEnabled && config.videoYoutubeAiSegmentation
+            && /(^|\.)youtube\.com$/i.test(window.location.hostname) && window.location.pathname === '/watch',
         isVideoPage: () => import.meta.env.BROWSER !== 'userscript' && isDedicatedVideoPage(window.location),
         shouldAutomaticallyTranslate: () => siteRules.shouldAutoTranslate(window.location.href)
             && !shouldSkipAutoTranslationForExcludedPageLanguage(document, config.excludedLanguages),

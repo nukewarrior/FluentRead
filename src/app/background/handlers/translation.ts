@@ -5,6 +5,7 @@
  * 主要内容：校验 origin、clientRequestId、原生合批冻结偏好、AI 多段、文档合批、内部槽和行内代码标记校验与检测样本；文档合批仅从真实扩展文档页的数组请求保留，以发送者和随机 ID 管理 AbortController，并提供精确取消 handler。
  * 模块边界：本文件只承担协议验证与 fallback 适配，不选择 provider、不缓存结果、不读取配置或凭据；真正的翻译执行由注入的 translateWithCache 完成。
  */
+import {validateVideoAiRequest} from '@/src/services/translation/videoAiSegments';
 import type {BackgroundFallbackHandler, BackgroundMessageHandler} from '@/src/services/messaging/backgroundRouter';
 import {createTranslationAbortError, TRANSLATION_ERROR_MARKER, TranslationRequestError} from '@/src/services/translation/errors';
 import {attachTranslationGlossaryContext, attachTranslationRequestControl, translationPrivacyContext} from '@/src/services/translation/requestSnapshot';
@@ -337,6 +338,13 @@ export function parseTranslationRequest(candidate: TranslationRequestCandidate):
             throw new TypeError('翻译请求字段 requestTimeoutMs 必须是有限数字');
         }
         base.requestTimeoutMs = candidate.requestTimeoutMs;
+    }
+    if (candidate.videoAiFirstId !== undefined) {
+        if (typeof candidate.videoAiFirstId !== 'number' || typeof origin !== 'string') {
+            throw new TypeError('视频 AI 断句请求无效');
+        }
+        base.videoAiFirstId = candidate.videoAiFirstId;
+        validateVideoAiRequest({...base, origin});
     }
     return typeof origin === 'string' ? {...base, origin} : {...base, origin};
 }

@@ -236,6 +236,7 @@ export class Config {
     videoMeetingAutoEnabled: boolean; // 自动开启会议平台的本地字幕显示
     videoCourseAutoStart: VideoCourseAutoStart; // 每个课程站点分别决定新视频是否自动翻译
     videoPreferHumanSubtitles: boolean; // 优先使用目标语言人工字幕
+    videoYoutubeAiSegmentation: boolean; // YouTube 英文自动字幕按语义断句并翻译
     videoService: string; // 字幕服务，空值跟随网页默认
     videoLocalModel: VideoLocalTranscriptionModel; // X 无原生字幕时使用的本地 Whisper 模型
     videoTranscriptionProvider: VideoTranscriptionProvider; // 本机 Qwen 仅在明确选择后启用
@@ -492,6 +493,7 @@ export class Config {
         this.videoMeetingAutoEnabled = true;
         this.videoCourseAutoStart = normalizeVideoCourseAutoStart(undefined);
         this.videoPreferHumanSubtitles = true;
+        this.videoYoutubeAiSegmentation = false;
         this.videoService = ''; // 默认跟随网页服务
         this.videoLocalModel = 'small';
         this.videoTranscriptionProvider = 'browser';

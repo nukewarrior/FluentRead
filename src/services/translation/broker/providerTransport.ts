@@ -6,6 +6,7 @@
  * 用量写入：在调度任务内发起但不占用并发槽等待，调用方返回前仍等待写入结束。
  */
 
+import {buildVideoAiPrompt, restoreVideoAiResponse} from '../videoAiSegments';
 import {
     TRANSLATION_COMPACT_BATCH,
     TRANSLATION_COMPACT_BATCH_STREAM,
@@ -212,6 +213,16 @@ export function createBrokerProviderTransport(options: BrokerProviderTransportOp
                             if (restoreLiteralEmoji) return restoreLiteralEmoji(privacy.restore(await provider({...privacy.message})));
                             const protectedRequest = prepareGlossaryRequest(privacy.message, privacy.config);
                             const sources = protectedRequest.message.origin;
+                            if (message.videoAiFirstId !== undefined && typeof message.origin === 'string') {
+                                const count = message.origin.split('\n').length;
+                                const request = {
+                                    ...protectedRequest.message,
+                                    ...buildVideoAiPrompt(protectedRequest.message, count),
+                                };
+                                const raw = await provider(request);
+                                return restoreVideoAiResponse(raw, message.videoAiFirstId, count,
+                                    text => privacy.restore(protectedRequest.restore(text)));
+                            }
                             if (compactBatch && Array.isArray(sources)) {
                                 const segmentObserver = execution.segmentObserver;
                                 if (segmentObserver) {
@@ -328,7 +339,7 @@ export function createBrokerProviderTransport(options: BrokerProviderTransportOp
             return await invoke();
         } catch (error) {
             // B站也可能删除正文内 emoji 的占位符；仅在已有严格字面校验允许时重试一次。
-            if ((execution.service !== services.bilibili && (execution.service !== services.siliconCloud
+            if (message.videoAiFirstId !== undefined || (execution.service !== services.bilibili && (execution.service !== services.siliconCloud
                 || getEffectiveRequestModel(execution.config, execution.service, message.modelOverride) !== 'tencent/Hunyuan-MT-7B'))
                 || serializeTranslationError(error).code !== 'GLOSSARY_PLACEHOLDER_INVALID'
                 || getTranslationImageInput(message)) throw error;

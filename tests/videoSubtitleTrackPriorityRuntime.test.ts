@@ -10,7 +10,7 @@ import {parseHTML} from 'linkedom';
 const ports = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
   subscribers: new Set<(value: unknown) => void>(),
-  translate: vi.fn(), annotate: vi.fn(), send: vi.fn(), fetch: vi.fn(), patch: vi.fn(), watchProgress: vi.fn(), stopProgress: vi.fn(),
+  joint: vi.fn(), translate: vi.fn(), annotate: vi.fn(), send: vi.fn(), fetch: vi.fn(), patch: vi.fn(), watchProgress: vi.fn(), stopProgress: vi.fn(),
 }));
 vi.mock('@/src/services/config/store', () => ({
   config: ports.config,
@@ -24,7 +24,7 @@ vi.mock('@/src/services/config/store', () => ({
     for (const listener of [...ports.subscribers]) listener(ports.config);
   },
 }));
-vi.mock('@/src/services/translation/client', () => ({translateVideoText: ports.translate}));
+vi.mock('@/src/services/translation/client', () => ({translateVideoAiSegments:ports.joint, translateVideoText: ports.translate}));
 vi.mock('@/src/features/video-subtitle/content/readingAnnotationClient', () => ({annotateVideoReading: ports.annotate}));
 vi.mock('@/src/platform/browser/runtimeMessages', () => ({sendRuntimeMessage: ports.send}));
 vi.mock('webextension-polyfill', () => ({default: {runtime: {getURL: (path: string) => 'chrome-extension://fixture/' + path}}}));
@@ -112,6 +112,7 @@ beforeEach(() => {
     on: true, to: 'zh-Hans', videoTranslationEnabled: true, videoSubtitleVisible: true,
     videoSubtitleDisplayMode: 'bilingual', videoSourceLanguage: 'auto', videoLocalModel: 'tiny',
   });
+  ports.joint.mockReset();
   ports.translate.mockReset().mockImplementation((source: string) => Promise.resolve(translation(source)));
   ports.annotate.mockReset().mockImplementation(async (text: string, language: string) => ({text: `Reading: ${text}`, language, scheme: 'fixture'}));
   ports.send.mockReset().mockImplementation(async (message: {type: string}) => {
@@ -2466,5 +2467,123 @@ describe('standard HTML media through the public subtitle mount', () => {
     expect(ports.fetch).toHaveBeenCalledWith(mp4Second, expect.anything());
     expect(f.displayed().source).toBe('Retained timeline audio.');
     dispose();
+  });
+});
+
+describe('YouTube AI joint timed subtitles from the actual content entry', () => {
+  const url = 'https://www.youtube.com/api/timedtext?v=cue-proof01&lang=en&kind=asr&fmt=json3';
+  const cues = [{startMs:18000, durationMs:1000, text:'We can'}, {startMs:19000, durationMs:1500, text:'start now.'}];
+  const translated = JSON.stringify({segments:[{endId:1, translation:'可以开始了。'}]});
+  function prepare() {
+    Object.assign(ports.config, {videoYoutubeAiSegmentation:true, videoService:services.deepseek, videoPreferHumanSubtitles:false});
+    const f = fixture(undefined, 'youtube');
+    f.window.location.href = 'https://www.youtube.com/watch?v=cue-proof01';
+    f.video.currentTime = 0;
+    ports.joint.mockResolvedValue(translated);
+    return f;
+  }
+  it('prepares an opening pair during a silent paused intro with no native caption container, then follows the media clock', async () => {
+    const f = prepare();
+    f.document.getElementById('ytp-caption-window-container')!.remove();
+    f.start(); f.emitTimedText(cues, url); await settle();
+    expect(ports.joint).toHaveBeenCalledOnce();
+    expect(ports.joint.mock.calls[0][0].units).toEqual([{id:0,text:'We can'}, {id:1,text:'start now.'}]);
+    expect(f.displayed().translated).toBeFalsy();
+    f.video.currentTime = 18; f.emitVideo('timeupdate'); await settle();
+    expect(f.displayed()).toMatchObject({source:'We can start now.',translated:'可以开始了。',active:true});
+    expect(f.video.paused).toBe(true);
+    f.video.currentTime = 20.5; f.emitVideo('timeupdate'); await settle();
+    expect(f.displayed().translated).toBeFalsy();
+    expect(ports.translate).not.toHaveBeenCalled();
+  });
+  it('does not bill while CC is off, metadata is missing, or an ad owns the player; resumes with cached pairs', async () => {
+    const f = prepare();
+    const cc = f.player.querySelector('button.ytp-subtitles-button')!;
+    cc.setAttribute('aria-pressed','false');
+    Object.defineProperty(f.video,'duration',{configurable:true,value:NaN});
+    f.start(); f.emitTimedText(cues,url); await vi.advanceTimersByTimeAsync(1200);
+    expect(ports.joint).not.toHaveBeenCalled(); expect(ports.translate).not.toHaveBeenCalled();
+    cc.setAttribute('aria-pressed','true'); await vi.advanceTimersByTimeAsync(1200);
+    expect(ports.joint).not.toHaveBeenCalled(); expect(ports.translate).not.toHaveBeenCalled();
+    f.player.classList.add('ad-showing'); await settle();
+    Object.defineProperty(f.video,'duration',{configurable:true,value:60});
+    f.emitVideo('loadedmetadata'); await settle(); expect(ports.joint).not.toHaveBeenCalled();
+    f.player.classList.remove('ad-showing'); await settle();
+    expect(ports.joint).toHaveBeenCalledOnce();
+    f.video.currentTime = 18.25; f.emitVideo('timeupdate'); await settle();
+    expect(f.displayed().translated).toBe('可以开始了。');
+    cc.setAttribute('aria-pressed','false'); await settle(); expect(f.displayed().translated).toBeFalsy();
+    cc.setAttribute('aria-pressed','true'); await settle(); expect(f.displayed().translated).toBe('可以开始了。');
+    expect(ports.joint).toHaveBeenCalledOnce(); expect(ports.translate).not.toHaveBeenCalled();
+  });
+  it('aborts pending windows and rejects old replies on seek and SPA changes', async () => {
+    const f = prepare(); const late = deferred<string>();
+    ports.joint.mockReturnValueOnce(late.promise).mockResolvedValue(JSON.stringify({segments:[{endId:2,translation:'终点。'}]}));
+    f.start(); f.emitTimedText([...cues,{startMs:54000,durationMs:2000,text:'The end.'}],url); await settle();
+    expect(ports.joint).toHaveBeenCalledOnce();
+    const firstSignal = ports.joint.mock.calls[0][1];
+    f.video.currentTime = 54.1; f.emitVideo('seeking'); f.emitVideo('seeked'); await settle();
+    expect(firstSignal.aborted).toBe(true);
+    expect(ports.joint.mock.calls[1][0].units[0].id).toBe(2);
+    late.resolve(translated); await settle();
+    expect(f.displayed()).toMatchObject({source:'The end.',translated:'终点。'});
+    f.document.dispatchEvent(new f.window.Event('yt-navigate-start')); await settle();
+    expect(f.displayed().translated).toBeFalsy();
+    f.window.location.href = 'https://www.youtube.com/watch?v=cue-proof02';
+    f.document.dispatchEvent(new f.window.Event('yt-navigate-finish')); f.emitTimedText(cues,url); await settle();
+    expect(f.displayed().translated).toBeFalsy(); expect(ports.joint).toHaveBeenCalledTimes(2);
+  });
+  it('does not let an invalid rolling window cancel the opening pair, even when transport signatures rotate', async () => {
+    const f = prepare(); const pending = deferred<string>();
+    const lines = [...cues, {startMs:22000, durationMs:2000, text:'Another thought.'}];
+    ports.joint.mockReturnValueOnce(pending.promise).mockResolvedValue('malformed');
+    f.start(); f.emitTimedText(lines,url); await settle();
+    expect(ports.joint.mock.calls.map(([payload]) => payload.units[0].id)).toEqual([0,2]);
+    f.emitTimedText(lines,url+'&sig=rotated'); await settle();
+    expect(ports.joint.mock.calls[0][1].aborted).toBe(false);
+    pending.resolve(translated); await settle();
+    f.video.currentTime = 18.2; f.emitVideo('timeupdate'); await settle();
+    expect(f.displayed().translated).toBe('可以开始了。');
+    expect(ports.joint).toHaveBeenCalledTimes(2); expect(ports.translate).not.toHaveBeenCalled();
+  });
+  it('gives an in-flight human target track priority without sending an AI request', async () => {
+    const f = prepare(); ports.config.videoPreferHumanSubtitles = true;
+    const script = f.document.createElement('script');
+    script.textContent = 'var ytInitialPlayerResponse=' + JSON.stringify({videoDetails:{videoId:'cue-proof01'},captions:{
+      playerCaptionsTracklistRenderer:{captionTracks:[{baseUrl:'https://www.youtube.com/api/timedtext?v=cue-proof01&lang=zh-Hans',languageCode:'zh-Hans'}]},
+    }}) + ';';
+    f.document.head.appendChild(script);
+    const pending = deferred<Response>(); ports.fetch.mockReturnValue(pending.promise);
+    f.video.currentTime = 18.2; f.start(); f.emitTimedText(cues,url); f.setCaption('We can'); await vi.advanceTimersByTimeAsync(500);
+    expect(ports.joint).not.toHaveBeenCalled(); expect(ports.translate).not.toHaveBeenCalled();
+    pending.resolve(new Response(JSON.stringify({events:[{tStartMs:18000,dDurationMs:2500,segs:[{utf8:'人工译文。'}]}]}))); await settle();
+    expect(f.displayed().translated).toBe('人工译文。'); expect(ports.joint).not.toHaveBeenCalled();
+  });
+  it('returns malformed responses to the classic cue path without exposing model output', async () => {
+    const f = prepare(); ports.joint.mockResolvedValue('{"segments":[{"endId":27,"translation":"bad"}]}');
+    f.start(); f.emitTimedText(cues,url); await settle();
+    f.video.currentTime = 18.1; f.emitVideo('timeupdate'); await vi.advanceTimersByTimeAsync(400);
+    expect(ports.joint).toHaveBeenCalledOnce(); expect(ports.translate).toHaveBeenCalled();
+    expect(f.displayed().translated).toBe(translation(f.displayed().source!));
+  });
+  it.each([new Error('429 Too Many Requests'), {statusCode:429, kind:'rate-limit'}])('does not fan out rate-limited AI into per-cue retries: %s', async error => {
+    const f = prepare(); ports.joint.mockRejectedValue(error);
+    f.start(); f.emitTimedText(cues,url); await settle();
+    f.video.currentTime=18.2; f.emitVideo('timeupdate'); await vi.advanceTimersByTimeAsync(14000);
+    expect(ports.joint).toHaveBeenCalledOnce(); expect(ports.translate).not.toHaveBeenCalled();
+    expect(f.displayed().source).toContain('We can');
+  });
+  it.each(['live','manual','translated','foreign','opt-out','original-only','hidden','MT'])('does not submit unsupported %s input to joint translation', async kind => {
+    const f = prepare();
+    if (kind === 'live') f.player.classList.add('ytp-live');
+    if (kind === 'opt-out') ports.config.videoYoutubeAiSegmentation = false;
+    if (kind === 'original-only') ports.config.videoSubtitleDisplayMode = kind;
+    if (kind === 'hidden') ports.config.videoSubtitleVisible = false;
+    if (kind === 'MT') ports.config.videoService = services.deepL;
+    f.start();
+    f.emitTimedText(cues,kind === 'manual' ? url.replace('&kind=asr','') : kind === 'translated' ? url+'&tlang=es'
+      : kind === 'foreign' ? url.replace('lang=en','lang=fr') : url);
+    await vi.advanceTimersByTimeAsync(1400);
+    expect(ports.joint).not.toHaveBeenCalled();
   });
 });

@@ -69,7 +69,10 @@ import {
   type Config,
   normalizeVideoSubtitleOffsetMs,
 } from '@/src/core/config/model';
-import { translateVideoText } from '@/src/services/translation/client';
+import {YoutubeAiPlayback} from './youtubeAiPlayback';
+import {parseYoutubeAiTimeline, type YoutubeAiUnit} from './youtubeAiTimeline';
+import {YoutubeAiPlaybackGate, markYoutubeAiTiming, youtubeAiEnabled, youtubeAiTrackIsCurrent} from './youtubeAiPlaybackGate';
+import { translateVideoAiSegments, translateVideoText } from '@/src/services/translation/client';
 import {subscribeVideoReadingMemoryChanges, translateVideoSubtitleWithMemory} from './readingMemory';
 import {
   buildYoutubeTimedTextUrl,
@@ -209,6 +212,7 @@ function mountVideoSubtitleRuntime(): () => void {
   const capturedSubtitleTracks = new TimedTextTrackCache(() => pretranslationTrackKey);
   const humanCaptions = new YoutubeHumanCaptions((input, init) => fetch(input, init), () => {
     if (destroyed) return;
+    if (config.videoPreferHumanSubtitles) youtubeAi.cancel();
     resetTranslationState(); scheduleUpdate(); nativeFullscreen.sync();
   });
   const translateSubtitleWithMemory = (text: string, signal?: AbortSignal, sourceLang?: string): Promise<string> => translateVideoSubtitleWithMemory(text, signal, sourceLang, {getHref: () => window.location.href, getSourceLanguageFallback: () => config.from, getTargetLanguage: () => config.to, getCues: () => pretranslationCues, translate: translateVideoText, config});
@@ -369,6 +373,60 @@ function mountVideoSubtitleRuntime(): () => void {
 
   const canTranslateVideo = () => canReadVideo() && normalizeVideoSubtitleDisplayMode(config.videoSubtitleDisplayMode) !== 'original-only';
 
+  // 同一时刻一条轨只走一条翻译路径。CC、媒体元数据及页面身份必须在发起和回写时都成立。
+  let youtubeAiSource: {key: string; raw: string; units?: YoutubeAiUnit[]; track?: {kind?: string; languageCode?: string}} | undefined;
+  const wantsYoutubeAi = () => canTranslateVideo() && youtubeAiEnabled(config);
+  const gate = new YoutubeAiPlaybackGate(() => {
+    if (destroyed) return;
+    if (!gate.open || gate.live) {
+      youtubeAi.cancel();
+      videoTranslator.cancelPending();
+      pretranslationTrackAbort?.abort();
+      pretranslationTrackRequest = undefined;
+      resetTranslationState();
+    }
+    if (gate.open) {
+      ensurePretranslationTrack();
+      schedulePretranslation(true);
+      startCaptionClock();
+    }
+    scheduleUpdate();
+    nativeFullscreen.sync();
+  });
+  const currentAiTrack = () => wantsYoutubeAi() && getVideoPageKey() === videoPageKey && !destroyed
+    && !!youtubeAiSource && youtubeAiSource.key === pretranslationTrackKey
+    && !(config.videoPreferHumanSubtitles && (humanCaptions.available || humanCaptions.loading));
+  const awaitingAiMetadata = () => wantsYoutubeAi() && (
+    (config.videoPreferHumanSubtitles && humanCaptions.loading)
+    || (currentAiTrack() && !gate.live && observedVideo?.duration !== Infinity && !gate.vod(observedVideo))
+  );
+  const useAiTimeline = () => !!youtubeAiSource?.units?.length && currentAiTrack() && gate.vod(observedVideo);
+  const youtubeAi = new YoutubeAiPlayback({
+    translate: (payload, signal) => translateVideoAiSegments(payload, signal),
+    current: () => observedVideo && useAiTimeline()
+      ? {ms: observedVideo.currentTime * 1000 - subtitleOffsetMs, rate: observedVideo.playbackRate} : null,
+    mark: (stage, start, end) => markYoutubeAiTiming(stage, (observedVideo?.currentTime || 0) * 1000, start, end),
+    changed: () => {
+      if (destroyed) return;
+      startCaptionClock(); scheduleUpdate(); nativeFullscreen.sync(); updatePlayerUiState();
+      if (!youtubeAi.active) schedulePretranslation(true);
+    },
+  });
+  const prepareAiTimeline = () => {
+    if (!youtubeAiSource || !currentAiTrack() || !gate.vod(observedVideo)) return;
+    const source = youtubeAiSource;
+    const track = capturedSubtitleTracks.get(source.key);
+    if (!track || !youtubeAiTrackIsCurrent(track.url)) return;
+    source.units ??= parseYoutubeAiTimeline(source.raw, track.url, source.track);
+    youtubeAi.load(source.units);
+  };
+  const rememberAiSource = (raw: string, url: string, track?: {kind?: string; languageCode?: string}) => {
+    const key = getTimedTextCacheKey(url);
+    if (youtubeAiSource?.key === key && youtubeAiSource.raw === raw) return;
+    youtubeAi.clear();
+    youtubeAiSource = youtubeAiTrackIsCurrent(url) ? {key, raw, track} : undefined;
+  };
+
   // 接管状态属于播放器会话，而非某一条 cue 或可被 YouTube 整块替换的字幕容器。
   // 各显示模式都由 FluentRead 自有层呈现；关闭视频字幕功能后才交还给网站。
   const syncNativeCaptionVisibility = () => {
@@ -383,6 +441,9 @@ function mountVideoSubtitleRuntime(): () => void {
     pretranslationTrackAbort = undefined;
     pretranslationTrackRequest = undefined;
     pretranslationCacheVersion += 1;
+    if (clearTrack) youtubeAiSource = undefined;
+    if (preserveTranslations) youtubeAi.cancel();
+    else youtubeAi.clear();
     if (preserveTranslations) videoTranslator.cancelPending();
     else videoTranslator.clear();
     resetTranslationState();
@@ -412,11 +473,17 @@ function mountVideoSubtitleRuntime(): () => void {
     const mode = normalizeVideoSubtitleDisplayMode(config.videoSubtitleDisplayMode);
     return {
       video: observedVideo as HTMLVideoElement | null, enabled: canReadVideo() && isSupportedVideoPage(),
-      cues: pretranslationCues, mode, offsetMs: subtitleOffsetMs,
+      get cues() {
+        if (wantsYoutubeAi() && !gate.open) return [];
+        return youtubeAi.active && useAiTimeline() ? youtubeAi.fullscreen() : pretranslationCues;
+      },
+      mode, offsetMs: subtitleOffsetMs,
       language: mode === 'original-only' ? (reading.sourceContext.getLanguage() || config.from) : config.to,
       bilingualOrder: config.videoSubtitleAppearance.bilingualOrder,
-      revision: `${videoTranslator.revision}:${humanCaptions.revision}:${config.to}:${config.videoPreferHumanSubtitles}`,
+      revision: `${youtubeAi.revision}:${videoTranslator.revision}:${humanCaptions.revision}:${config.to}:${config.videoPreferHumanSubtitles}`,
       translation: (source, cue) => (config.videoPreferHumanSubtitles ? humanCaptions.at(cue.startMs + cue.durationMs / 2) : '')
+        || ('translation' in cue && typeof cue.translation === 'string' ? cue.translation : '')
+        || (youtubeAi.active && mode === 'translation-only' ? source : '')
         || (isVideoSubtitleInTargetLanguage(source, config.to) ? source : videoTranslator.peek(source)),
       reading: {enabled: reading.enabled(), source: reading.state.source, text: reading.state.result?.text || ''},
     };
@@ -425,7 +492,7 @@ function mountVideoSubtitleRuntime(): () => void {
   const getCurrentVideoTimeMs = () => readVideoPlaybackTimeMs(
     playerLocator.getTarget()?.player || (isYouTubeVideoPage() ? findVideoPlayer() : null), observedVideo);
 
-  const hasAdjustedTimeline = () => subtitleOffsetMs !== 0 && pretranslationCues.length > 0;
+  const hasAdjustedTimeline = () => (subtitleOffsetMs !== 0 || useAiTimeline()) && pretranslationCues.length > 0;
   const getAdjustedCaptionCue = () => selectVideoSubtitleCueAtOffset(pretranslationCues, getCurrentVideoTimeMs(), subtitleOffsetMs);
   // 逐字高亮默认关闭；开启后原文与译文按当前句的时间一起扫光，手动校时同样生效。
   const karaoke = createVideoSubtitleKaraoke(() => canReadVideo() ? observedVideo : null,
@@ -540,6 +607,15 @@ function mountVideoSubtitleRuntime(): () => void {
     if (destroyed || !canReadVideo() || !observedVideo || pretranslationCues.length === 0) return;
     if (isXVideoPage() && !isAiFullActive() && !xCaptionSource.isNativeCaptionActive()) return;
     const currentMs = observedVideo.currentTime * 1000 - subtitleOffsetMs;
+    if (wantsYoutubeAi()) {
+      if (!gate.open || videoPageKey !== getVideoPageKey() || observedVideo.seeking || observedVideo.ended) return;
+      if (awaitingAiMetadata()) return;
+      prepareAiTimeline();
+      if (currentAiTrack() && !gate.live && observedVideo.duration !== Infinity) {
+        if (!gate.vod(observedVideo)) return;
+        if (youtubeAi.active) {youtubeAi.prime(); return;}
+      }
+    }
     if (canTranslateVideo()) {
       videoTranslator.primeUpcoming(pretranslationCues, currentMs,
         getVideoPretranslationWindowMs(config.videoService || config.service), observedVideo.playbackRate, getCachedVideoTranslation);
@@ -572,7 +648,7 @@ function mountVideoSubtitleRuntime(): () => void {
     if (key === pretranslationTrackKey) {
       pretranslationCues = entry.cues;
       learning.updateCues(reading.sourceContext.getCues(), reading.sourceContext.getLanguage());
-      schedulePretranslation();
+      schedulePretranslation(wantsYoutubeAi() && !youtubeAi.active);
       return;
     }
     const replacingLoadedTrack = learning.hasCues();
@@ -631,6 +707,7 @@ function mountVideoSubtitleRuntime(): () => void {
 
   const ensurePretranslationTrack = () => {
     if (destroyed || !canReadVideo()) return;
+    if (wantsYoutubeAi() && (!gate.open || videoPageKey !== getVideoPageKey())) return;
     if (isYouTubeVideoPage() && canTranslateVideo()) humanCaptions.sync(document, window.location, config.to, config.videoPreferHumanSubtitles);
 
     // 自动恢复的缓存让位于后来到达的原生字幕；用户主动生成的 AI 时间轴保持稳定。
@@ -661,6 +738,7 @@ function mountVideoSubtitleRuntime(): () => void {
     const track = chooseYoutubeCaptionTrackForLocation(document, window.location, config.from);
     if (!track) return;
     const url = buildYoutubeTimedTextUrl(track);
+    if (wantsYoutubeAi() && ((!gate.vod(observedVideo) && !gate.live) || !youtubeAiTrackIsCurrent(url))) return;
     const key = getTimedTextCacheKey(url);
     if (key === pretranslationTrackKey && pretranslationCues.length > 0) return;
     if (pretranslationTrackRequest) return;
@@ -680,6 +758,8 @@ function mountVideoSubtitleRuntime(): () => void {
           pretranslationTrackBackoff.recordFailure(new Error('字幕轨道返回空内容'));
           return;
         }
+        if (wantsYoutubeAi() && (!gate.open || !youtubeAiTrackIsCurrent(url))) return;
+        rememberAiSource(text, url, track);
         const entry = { url, cues };
         capturedSubtitleTracks.set(key, entry);
         setPretranslationTrack(key, entry);
@@ -728,6 +808,7 @@ function mountVideoSubtitleRuntime(): () => void {
     xCaptionSource.restoreTracks();
     stopCaptionClock();
     pretranslationController.observe(null);
+    youtubeAi.cancel();
     observedVideo = nextVideo || null;
     observedMediaSource = nextSource;
     observedMediaIdentity = nextObservedIdentity;
@@ -951,6 +1032,8 @@ function mountVideoSubtitleRuntime(): () => void {
     if (!validated) return;
     // 人工目标轨由独立时间轴消费，不能把它当作播放器的原文轨替换。
     if (humanCaptions.ownsUrl(validated.url)) return;
+    if (wantsYoutubeAi() && (getVideoPageKey() !== videoPageKey || !youtubeAiTrackIsCurrent(validated.url))) return;
+    rememberAiSource(event.data.responseText, validated.url);
     const key = getTimedTextCacheKey(validated.url);
     const entry = validated;
     capturedSubtitleTracks.set(key, entry);
@@ -979,7 +1062,7 @@ function mountVideoSubtitleRuntime(): () => void {
       downloadSubtitleSrt(srt, language + (aiFullProgress.captureMode === 'playback' ? '-partial' : ''), cues, value === 'vtt' || value === 'md' ? value : 'srt');
     }, refreshButtons: updatePlayerUiState,
     remember: entry => { const key = getTimedTextCacheKey(entry.url); capturedSubtitleTracks.set(key, entry);
-      if (canReadVideo()) setPretranslationTrack(key, entry); },
+      if (canReadVideo() && !(wantsYoutubeAi() && youtubeAiSource && key !== youtubeAiSource.key)) setPretranslationTrack(key, entry); },
   });
 
   const aiModelSetup = createVideoAiModelSetup({
@@ -1042,7 +1125,11 @@ function mountVideoSubtitleRuntime(): () => void {
     getPretranslationTrackKey: () => pretranslationTrackKey,
     getProgressiveCueText: () => progressiveCue?.text || '',
     readCurrentCaptionText,
-    videoTranslator,
+    videoTranslator: {
+      getFailureStatus: () => youtubeAi.status || videoTranslator.getFailureStatus(),
+      hasFailure: source => !!youtubeAi.status || videoTranslator.hasFailure(source),
+      retryFailures: () => {videoTranslator.retryFailures(); if (youtubeAi.status) youtubeAi.retry();},
+    },
     reading,
     downloads,
     aiModelSetup,
@@ -1178,11 +1265,24 @@ function mountVideoSubtitleRuntime(): () => void {
     }, Math.min(VIDEO_CAPTION_STABILITY_MS, Math.max(0, VIDEO_CAPTION_MAX_WAIT_MS - (performance.now() - startedAt))));
   };
 
+  const ensureAiAnchor = () => {
+    const player = playerLocator.getTarget()?.player;
+    if (!player || !useAiTimeline()) return null;
+    const anchor = document.createElement('div');
+    anchor.id = VIDEO_AI_CAPTION_CONTAINER_ID;
+    anchor.hidden = true;
+    player.appendChild(anchor);
+    return anchor;
+  };
+
   const updateCaption = (syncedXContainer?: HTMLElement) => {
     if (destroyed) return;
     if (isYouTubeVideoPage() && observedVideo?.seeking) { resetTranslationState(); return; }
 
-    const container = syncedXContainer || (isMediaSubtitlePage() ? syncXVideoCaptionSource() : null) || findCaptionContainer();
+    if (wantsYoutubeAi() && (!gate.open || getVideoPageKey() !== videoPageKey || observedVideo?.ended)) {
+      resetTranslationState(); return;
+    }
+    const container = syncedXContainer || (isMediaSubtitlePage() ? syncXVideoCaptionSource() : null) || findCaptionContainer() || ensureAiAnchor();
     if (!container) {
       captionObserver?.disconnect();
       captionObserver = undefined;
@@ -1232,6 +1332,33 @@ function mountVideoSubtitleRuntime(): () => void {
         return;
       }
       resetTranslationState();
+      return;
+    }
+
+    if (awaitingAiMetadata()) {
+      cancelStableCaption();
+      if (!source) {resetTranslationState(); return;}
+      normalizedCaptionActive = true;
+      reading.renderCaption(player, container, source, visibleTranslation('', source));
+      return;
+    }
+    if (youtubeAi.active && useAiTimeline()) {
+      const raw = getAdjustedCaptionCue();
+      const pair = youtubeAi.at(getCurrentVideoTimeMs() - subtitleOffsetMs, raw, true);
+      const cue = pair || raw;
+      if (!cue) {resetTranslationState(); return;}
+      cancelStableCaption();
+      const cueKey = getProgressiveCueKey(cue);
+      if (cueKey !== progressiveCueKey) {
+        ++generation; pendingTranslationSource = ''; pendingTranslationOverlay = null;
+        progressiveCueKey = cueKey;
+      }
+      progressiveCue = cue;
+      progressiveTranslation = pair?.translation || '';
+      lastSource = cue.text;
+      normalizedCaptionActive = true;
+      reading.renderCaption(player, container, cue.text, visibleTranslation(progressiveTranslation, cue.text));
+      startCaptionClock();
       return;
     }
 
@@ -1314,7 +1441,8 @@ function mountVideoSubtitleRuntime(): () => void {
       && (isMediaSubtitlePage() || hasAdjustedTimeline() || Boolean(progressiveCue)),
     onTick: (video) => {
       if (hasAdjustedTimeline()) {
-        const cue = getAdjustedCaptionCue();
+        const raw = getAdjustedCaptionCue();
+        const cue = youtubeAi.active && useAiTimeline() ? youtubeAi.at(video.currentTime * 1000 - subtitleOffsetMs, raw) || raw : raw;
         const key = cue ? getProgressiveCueKey(cue) : '';
         if (key !== clockAdjustedCueKey) { clockAdjustedCueKey = key; updateCaption(); }
       } else if (isMediaSubtitlePage()) {
@@ -1335,7 +1463,14 @@ function mountVideoSubtitleRuntime(): () => void {
     if (target !== observedVideo || event.type === 'loadedmetadata' || event.type === 'emptied') syncVideoElement();
     if (target !== observedVideo) return;
     if (event.type === 'loadedmetadata') restoreSavedVideoPosition();
-    if (isYouTubeVideoPage() && ['seeking', 'emptied', 'ended'].includes(event.type)) resetTranslationState();
+    if (isYouTubeVideoPage() && ['seeking', 'emptied', 'ended'].includes(event.type)) {
+      resetTranslationState();
+      if (wantsYoutubeAi()) {
+        youtubeAi.cancel(); stopCaptionClock(); pretranslationController.clear();
+        return;
+      }
+    }
+    if (wantsYoutubeAi() && event.type === 'durationchange') {ensurePretranslationTrack(); schedulePretranslation(true);}
     const syncedX = isMediaSubtitlePage() ? syncXVideoCaptionSource() : null;
     if (target.paused || target.ended) stopCaptionClock();
     else startCaptionClock();
@@ -1426,6 +1561,7 @@ function mountVideoSubtitleRuntime(): () => void {
     }
     syncPretranslationConfig();
     syncVideoElement();
+    gate.observe(wantsYoutubeAi() ? playerLocator.getTarget()?.player || null : null, observedVideo);
     syncNativeCaptionVisibility();
     nativeFullscreen.sync();
     const learningTarget = playerLocator.getTarget();
@@ -1435,6 +1571,7 @@ function mountVideoSubtitleRuntime(): () => void {
     const layoutTarget = config.videoTranslationEnabled && config.videoSubtitleVisible !== false ? playerLocator.getTarget() : null;
     observeSubtitleLayout(layoutTarget?.player || null, layoutTarget?.video || null);
     ensurePretranslationTrack();
+    prepareAiTimeline(); youtubeAi.prime();
     const syncedX = isMediaSubtitlePage() ? syncXVideoCaptionSource() : null;
     observeCaptionContainer();
     updatePlayerUiState();
@@ -1463,6 +1600,20 @@ function mountVideoSubtitleRuntime(): () => void {
   window.visualViewport?.addEventListener('resize', scheduleSubtitleLayout);
   window.visualViewport?.addEventListener('scroll', scheduleSubtitleLayout);
   videoTimelineEventNames.forEach((eventName) => document.addEventListener(eventName, handleVideoTimelineEvent, true));
+  const onNavigateStart = () => {
+    if (!wantsYoutubeAi()) return;
+    gate.navigate(true);
+    youtubeAi.cancel(); pretranslationTrackAbort?.abort(); videoTranslator.cancelPending();
+    resetTranslationState(); nativeFullscreen.sync();
+  };
+  const onNavigateFinish = () => {
+    gate.navigate(false);
+    if (!wantsYoutubeAi()) return;
+    syncPlayerUi();
+    document.dispatchEvent(new CustomEvent(YOUTUBE_BRIDGE_REPLAY_EVENT));
+  };
+  document.addEventListener('yt-navigate-start', onNavigateStart);
+  document.addEventListener('yt-navigate-finish', onNavigateFinish);
   window.addEventListener('message', handleTimedTextMessage);
   window.addEventListener('message', handleXSubtitleResourceMessage);
   syncPlayerUi();
@@ -1528,6 +1679,7 @@ function mountVideoSubtitleRuntime(): () => void {
       return;
     }
     if (canReadVideo() && displayMode === 'original-only') {
+      youtubeAi.cancel();
       pretranslationController.clear();
       videoTranslator.cancelPending();
       syncPlayerUi(); karaoke.sync();
@@ -1586,6 +1738,9 @@ function mountVideoSubtitleRuntime(): () => void {
     window.visualViewport?.removeEventListener('resize', scheduleSubtitleLayout);
     window.visualViewport?.removeEventListener('scroll', scheduleSubtitleLayout);
     videoTimelineEventNames.forEach((eventName) => document.removeEventListener(eventName, handleVideoTimelineEvent, true));
+    gate.destroy();
+    document.removeEventListener('yt-navigate-start', onNavigateStart);
+    document.removeEventListener('yt-navigate-finish', onNavigateFinish);
     window.removeEventListener('message', handleTimedTextMessage);
     window.removeEventListener('message', handleXSubtitleResourceMessage);
     aiFullCapture?.destroy();

@@ -11,6 +11,7 @@
  * 整合翻译队列管理，作为翻译函数和后台翻译服务之间的中间层
  */
 
+import {encodeVideoAiPayload, validateVideoAiRequest, type VideoAiPayload} from './videoAiSegments';
 import browser from 'webextension-polyfill';
 import {isAbortError} from '@/src/shared/function/abort';
 import {shouldSkipTranslationForTarget} from '@/src/core/language/detect';
@@ -745,6 +746,35 @@ export async function translateTextBatchStreaming(
 export interface VideoTranslateContextOptions {
   subtitleContext?: string;
   discourseContext?: string;
+}
+
+/** 断句与翻译合并为一次可取消调用。由视频时间轴按窗口管理缓存，不使用普通逐句缓存/重试。 */
+export async function translateVideoAiSegments(
+  payload: VideoAiPayload,
+  signal?: AbortSignal,
+  sourceLanguage = 'en',
+): Promise<string> {
+  throwIfAborted(signal);
+  const service = config.videoService || config.service;
+  assertTranslationServiceEnabled(service);
+  const model = getFeatureModelById(config, 'video', service);
+  if (!servicesType.isUseAIContext(service, model)) throw new Error('视频断句需要支持提示词的 AI 翻译服务');
+  const message = {
+    ...encodeVideoAiPayload(payload),
+    ...captureTranslationGlossaryOptions({glossaryContext: 'video', glossaryIds: config.videoGlossaryIds}),
+    ...getTranslationLanguages({sourceLanguage}),
+    serviceOverride: service,
+    modelOverride: model,
+    thinkingOverride: resolveModelThinkingPreference(config.modelThinking, service, model),
+    enableAIContext: false,
+    enableNativeBatch: false,
+    useCache: false,
+  };
+  validateVideoAiRequest(message);
+  const result = await requestWithRetry(message, getTranslationTimeout(service), {signal},
+    getTranslationRetryPolicy({maxRetries: 0}, service), unwrapTranslationResponse<string>, true);
+  scheduleVideoCountSave();
+  return result;
 }
 
 /**

@@ -602,3 +602,24 @@ describe('当前配置的页面重协调', () => {
         await expect(reconcileCurrentContentPage(async () => {throw new Error('unavailable');}, () => null, () => true, () => true)).rejects.toThrow('unavailable');
     });
 });
+
+it('opted-in video receives bridge replay before unrelated UI activation settles and only mounts once', async () => {
+    const activation = deferred<void>();
+    const dispose = vi.fn();
+    const mount = vi.fn(() => dispose);
+    const runtime = createContentPageAvailabilityRuntime({
+        isEnabled: () => true, isPageFeaturesActive: () => true, isVideoPage: () => true,
+        shouldMountVideoEarly: () => true,
+        shouldAutomaticallyTranslate: () => false, isFullPageTranslationActive: () => false,
+        setMainWorldBridgesEnabled: vi.fn(), activatePageFeatures: () => activation.promise,
+        disposePageFeatures: vi.fn(), mountVideoSubtitle: mount, autoTranslate: vi.fn(),
+    });
+    const pending = runtime.reconcile();
+    await Promise.resolve();
+    expect(mount).toHaveBeenCalledOnce();
+    activation.resolve();
+    await pending;
+    expect(mount).toHaveBeenCalledOnce();
+    runtime.disposeVideoSubtitlePage();
+    expect(dispose).toHaveBeenCalledOnce();
+});

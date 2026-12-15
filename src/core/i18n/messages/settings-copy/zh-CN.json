@@ -150,6 +150,8 @@
     "settings.selection.triggerAdvanced": "延迟设置",
     "settings.selection.instructionsTitle": "自定义指令",
     "settings.video.advancedAppearance": "微调字幕外观",
+    "settings.video.youtubeAiSegmentation": "YouTube AI 断句与预译",
+    "settings.video.youtubeAiSegmentationDescription": "仅对 YouTube 点播的英文自动字幕生效。将字幕文本交给已选的视频 AI 翻译服务，按语义断句并提前翻译，不采集音频，也不暂停播放。",
     "settings.video.localAiSummary": "本地 AI 字幕识别",
     "settings.image.resourcesTitle": "识别资源与处理后端",
     "settings.image.sitesTitle": "支持的漫画网站",

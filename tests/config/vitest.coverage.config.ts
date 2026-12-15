@@ -1511,6 +1511,10 @@ export default defineConfig({
                 'src/ui/interfaceSkinStyles.ts',
                 'src/features/full-page-translation/public.ts',
                 'src/features/full-page-translation/ui/wholePageBarPublic.ts',
+                'src/features/video-subtitle/content/youtubeAiPlayback.ts',
+                'src/features/video-subtitle/content/youtubeAiPlaybackGate.ts',
+                'src/features/video-subtitle/content/youtubeAiTimeline.ts',
+                'src/services/translation/videoAiSegments.ts',
             ],
             exclude: ['**/*.d.ts'],
             thresholds: {

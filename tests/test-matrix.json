@@ -720,7 +720,8 @@
       "tests/perfWave2SwAndPopup.test.ts",
       "tests/perfWave3AiStreaming.test.ts",
       "tests/perfWave3HeavyCompute.test.ts",
-      "tests/selectionGesture.test.ts"
+      "tests/selectionGesture.test.ts",
+      "tests/youtubeAiTimeline.test.ts"
     ],
     "functional": [
       "tests/affectedTests.test.ts",

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Production-extension regression with controlled YouTube DOM/time and a mocked
 // translation service. --suite original-only checks the listening/reading workflow;
-// the default sync suite also covers fullscreen. No live YouTube acceptance claim.
+// the default sync suite also covers fullscreen; ai-timeline checks first display through the AI broker.
+// No live YouTube acceptance claim.
 const {guardBrowserClose} = require('./testing/owned-browser-close.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -14,7 +15,9 @@ const arg = (name, fallback) => {
   return index < 0 ? fallback : process.argv[index + 1];
 };
 const suite = arg('suite', 'sync');
-assert.ok(['sync', 'original-only'].includes(suite), `Unknown suite: ${suite}`);
+assert.ok(['sync', 'original-only', 'ai-timeline'].includes(suite), `Unknown suite: ${suite}`);
+const isAiTimeline = suite === 'ai-timeline';
+const videoId = isAiTimeline ? 'AIFixture01' : 'fluentread-sync-fixture';
 const extensionDir = path.resolve(arg('extension-dir', '.output/chrome-mv3'));
 const artifacts = path.resolve(arg('artifacts-dir', '/private/tmp/fluentread-youtube-sync'));
 const helperPath = arg('focus-safe-helper', path.join(__dirname, 'testing/focus-safe-browser.cjs'));
@@ -67,7 +70,7 @@ let launchAttempted = false;
   launchAttempted = true;
   session = await helper.launchFocusSafePersistentContext({chromium, profileDir,
     browserPath: arg('browser-path', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'),
-    headless: false, background: true, displayTarget: 'secondary', viewport: {width: 1280, height: 900},
+    headless: process.argv.includes('--headless'), background: true, displayTarget: 'secondary', viewport: {width: 1280, height: 900},
     browserArgs: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`, '--no-first-run', '--no-default-browser-check'],
   });
   guardBrowserClose(session, profileDir);
@@ -81,8 +84,31 @@ let launchAttempted = false;
     const originalFetch = globalThis.fetch;
     globalThis.fixturePending = [];
     globalThis.fixtureRequests = [];
+    globalThis.fixtureAiRequests = [];
     globalThis.fetch = async (input, init) => {
-      if (!String(input?.url || input).startsWith('https://edge.microsoft.com/translate/translatetext')) return originalFetch(input, init);
+      const url = String(input?.url || input);
+      if (url === 'https://api.openai.com/v1/chat/completions') {
+        const body = JSON.parse(init?.body || (typeof input?.clone === 'function' ? await input.clone().text() : '{}'));
+        let payload;
+        try {payload = JSON.parse(body.messages?.at(-1)?.content?.split('\n').at(-1));} catch {}
+        const first = payload?.units?.[0], last = payload?.units?.at(-1);
+        const content = first && last
+          ? JSON.stringify({segments: [{endId: last.id, translation: first.text.includes('what') ? '没想到它这么快就失效了。' : '于是我们重新开始。'}]})
+          : '旧版逐条译文。';
+        globalThis.fixtureAiRequests.push({ids: payload?.units?.map(unit => unit.id) || [], first: first?.text || '',
+          text: payload?.units?.map(unit => unit.text).join(' ') || '', at: Date.now()});
+        const usage = {prompt_tokens: 10, completion_tokens: 10, total_tokens: 20};
+        const metadata = {id: 'chatcmpl-fixture', created: 1, model: body.model || 'gpt-4o-mini'};
+        if (body.stream) {
+          const row = (delta, finish_reason = null) => JSON.stringify({...metadata, object: 'chat.completion.chunk', choices: [{index: 0, delta, finish_reason}]});
+          return new Response(`data: ${row({role: 'assistant', content})}\n\ndata: ${row({}, 'stop')}\n\ndata: [DONE]\n\n`,
+            {status: 200, headers: {'content-type': 'text/event-stream'}});
+        }
+        return new Response(JSON.stringify({...metadata, object: 'chat.completion', usage,
+          choices: [{index: 0, finish_reason: 'stop', message: {role: 'assistant', content}}]}),
+          {status: 200, headers: {'content-type': 'application/json'}});
+      }
+      if (!url.startsWith('https://edge.microsoft.com/translate/translatetext')) return originalFetch(input, init);
       const body = JSON.parse(init?.body || '[]');
       const source = String(body[0]?.Text ?? body[0] ?? '');
       globalThis.fixtureRequests.push(source);
@@ -107,15 +133,16 @@ let launchAttempted = false;
   };
   await patchConfig({on: true, uiLanguage: 'zh-CN', from: 'en', to: 'zh-Hans', videoTranslationEnabled: true,
     videoSubtitleVisible: true, videoSubtitleDisplayMode: suite === 'original-only' ? 'original-only' : 'bilingual',
-    videoPreferHumanSubtitles: false, videoService: 'microsoft', videoServiceDefaultMigrated: true});
-  const url = 'https://www.youtube.com/watch?v=fluentread-sync-fixture';
-  await context.route(url, route => route.fulfill({contentType: 'text/html', body: `<!doctype html><html><head><meta charset="utf-8"><title>YouTube fullscreen and subtitle synchronization fixture</title><style>
+    videoPreferHumanSubtitles: false, videoService: isAiTimeline ? 'openai' : 'microsoft', videoServiceDefaultMigrated: true,
+    ...(isAiTimeline ? {videoYoutubeAiSegmentation: true, token: {openai: 'fixture-test-not-a-real-key'}} : {})});
+  const url = `https://www.youtube.com/watch?v=${videoId}`;
+  await context.route(url, route => route.fulfill({contentType: 'text/html', body: `<!doctype html><html${isAiTimeline ? ' data-fluentread-youtube-ai-debug' : ''}><head><meta charset="utf-8"><title>YouTube fullscreen and subtitle synchronization fixture</title><style>
     html{height:0}body{margin:0;background:#eef2f8;font:18px Arial}#movie_player{position:fixed;left:40px;top:80px;width:960px;height:540px;overflow:hidden;background:#123044;color:white}
     video{position:absolute;width:100%;height:100%;inset:0}.ytp-right-controls{position:absolute;right:16px;bottom:8px;display:flex;gap:8px;height:40px;z-index:30}.ytp-right-controls button{min-width:36px;height:36px}
     #ytp-caption-window-container{position:absolute;left:0;right:0;bottom:64px;text-align:center}.ytp-caption-segment{font-size:28px;background:#111}
     html:fullscreen #movie_player{inset:0;width:100vw;height:100vh}html:fullscreen{height:0!important}
-    </style></head><body><h1>字幕全屏与时间同步回归</h1><div id="movie_player" class="html5-video-player"><video class="html5-main-video" muted src="data:video/mp4;base64,${fs.readFileSync(mediaFile).toString('base64')}"></video><div id="ytp-caption-window-container"><span class="ytp-caption-segment"></span></div><div class="ytp-right-controls"><button id="fullscreen">全屏</button><button aria-label="Settings">设置</button></div></div>
-    <script>document.getElementById('fullscreen').onclick=()=>document.documentElement.requestFullscreen();</script></body></html>`}));
+    </style></head><body><h1>字幕全屏与时间同步回归</h1><div id="movie_player" class="html5-video-player"><video class="html5-main-video" muted src="data:video/mp4;base64,${fs.readFileSync(mediaFile).toString('base64')}"></video><div id="ytp-caption-window-container"><span class="ytp-caption-segment"></span></div><div class="ytp-right-controls"><button id="fullscreen">全屏</button><button aria-label="Settings">设置</button>${isAiTimeline ? '<button class="ytp-subtitles-button" aria-pressed="false">CC</button>' : ''}</div></div>
+    <script>${isAiTimeline ? `var ytInitialPlayerResponse = {videoDetails:{videoId:'${videoId}',lengthSeconds:'30',isLiveContent:false},playabilityStatus:{status:'OK'}};` : ''}document.getElementById('fullscreen').onclick=()=>document.documentElement.requestFullscreen();</script></body></html>`}));
   page = await helper.newPageWithoutForeground(context);
   await diagnostics.attachPage(page, 'youtube-caption-page');
   page.on('pageerror', error => report.errors.push(error.message));
@@ -158,16 +185,53 @@ let launchAttempted = false;
       panelDisplay: panel && getComputedStyle(panel).display};
   });
   const waitTranslation = text => page.waitForFunction(text => document.querySelector('#fluent-read-video-subtitle')?.textContent === text, text, {timeout: 10000});
-  const publishTrack = () => page.evaluate(events => window.postMessage({source: 'fluent-read', type: 'fluent-read-youtube-timedtext',
-    url: 'https://www.youtube.com/api/timedtext?v=fluentread-sync-fixture&lang=en', responseText: JSON.stringify({events})}, location.origin),
-  suite === 'original-only' ? cues.slice(0, 3) : cues);
+  const publishTrack = (events = suite === 'original-only' ? cues.slice(0, 3) : cues) => page.evaluate(({videoId, isAiTimeline, events}) =>
+    window.postMessage({source: 'fluent-read', type: 'fluent-read-youtube-timedtext',
+      url: `https://www.youtube.com/api/timedtext?v=${videoId}&lang=en${isAiTimeline ? '&kind=asr' : ''}`,
+      responseText: JSON.stringify({events})}, location.origin), {events, videoId, isAiTimeline});
   const finish = async () => {
     report.requests = await worker.evaluate(() => globalThis.fixtureRequests);
+    if (isAiTimeline) report.aiRequests = await worker.evaluate(() => globalThis.fixtureAiRequests);
     await diagnostics.flush();
     diagnostics.assertClean();
     report.success = report.checks.every(c => c.pass) && report.errors.length === 0;
     assert.equal(report.success, true, JSON.stringify(report.checks.filter(c => !c.pass)));
   };
+  if (isAiTimeline) {
+    const cc = page.locator('.ytp-subtitles-button');
+    const original = "what I didn't expect was how fast it failed";
+    const translated = '没想到它这么快就失效了。';
+    const opening = [
+      {tStartMs: 5000, dDurationMs: 1000, segs: [{utf8: 'what'}, {utf8: ' I', tOffsetMs: 200}, {utf8: " didn't", tOffsetMs: 450}]},
+      {tStartMs: 6000, dDurationMs: 1000, segs: [{utf8: 'expect'}, {utf8: ' was', tOffsetMs: 180},
+        {utf8: ' how', tOffsetMs: 400}, {utf8: ' fast', tOffsetMs: 650}]},
+      {tStartMs: 7000, dDurationMs: 900, segs: [{utf8: 'it'}, {utf8: ' failed', tOffsetMs: 360}]},
+    ];
+    await publishTrack(opening);
+    await page.waitForTimeout(350);
+    check('CC off does not send the transcript to the AI service',
+      (await worker.evaluate(() => globalThis.fixtureAiRequests.length)) === 0);
+    await cc.evaluate(button => button.setAttribute('aria-pressed', 'true'));
+    await page.waitForFunction(() => performance.getEntriesByName('fluentread:youtube-ai:ready').length > 0, null, {timeout: 10000});
+    const early = await sample();
+    const requests = await worker.evaluate(() => globalThis.fixtureAiRequests);
+    check('Paused at 0s, the AI request combines separate ASR fragments before native text appears',
+      early.time === 0 && !early.native && !early.translation && requests.some(req => req.ids.length > 1 && req.text.includes('failed')),
+      {early, requests});
+    await setCaption(5.1, '');
+    await waitTranslation(translated);
+    const onTime = await sample();
+    check('A complete bilingual caption uses the media clock even when native subtitle DOM is empty',
+      onTime.original === original && onTime.native === '' && onTime.translation === translated, onTime);
+    report.firstCaptionMarks = await page.evaluate(() => performance.getEntriesByType('mark')
+      .filter(mark => mark.name.startsWith('fluentread:youtube-ai:'))
+      .map(mark => ({name: mark.name, startTime: mark.startTime, detail: mark.detail})));
+    await cc.evaluate(button => button.setAttribute('aria-pressed', 'false'));
+    await page.waitForFunction(() => !document.querySelector('#fluent-read-video-subtitle')?.textContent
+      || getComputedStyle(document.querySelector('#fluent-read-video-subtitle-panel') || document.body).display === 'none');
+    await finish();
+    return;
+  }
   if (suite === 'original-only') {
     const original = page.locator('#fluent-read-video-subtitle-original');
     const menu = page.locator('#fluent-read-video-subtitle-menu');

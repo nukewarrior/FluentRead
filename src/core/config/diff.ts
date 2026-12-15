@@ -410,6 +410,7 @@ const FIELD_DEFINITIONS: Record<string, FieldDefinition> = {
     videoBilibiliEnabled: {group: 'videoSubtitles', label: '在 B 站启用视频字幕', format: formatBoolean},
     videoMeetingAutoEnabled: {group: 'videoSubtitles', label: '会议平台自动开启双语字幕', format: formatBoolean},
     videoCourseAutoStart: {group: 'videoSubtitles', label: '课程网站自动翻译', format: formatVideoCourseAutoStart},
+    videoYoutubeAiSegmentation: {group: 'videoSubtitles', label: 'YouTube AI 断句与预译', format: formatBoolean},
     videoPreferHumanSubtitles: {group: 'videoSubtitles', label: '优先使用人工字幕', format: formatBoolean},
     videoService: {group: 'videoSubtitles', label: '视频翻译服务', format: formatService},
     videoLocalModel: {group: 'videoSubtitles', label: '本地语音识别模型', format: (value) => formatEnum(value, VIDEO_LOCAL_MODEL_LABELS)},

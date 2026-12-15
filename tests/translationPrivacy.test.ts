@@ -1,3 +1,6 @@
+import {createTranslationRequestFallback, type TranslationRequestContext} from '@/src/app/background/handlers/translation';
+import {translateWithOpenAICompatibleAiSdk} from '@/src/providers/translation/ai-sdk/openai-compatible';
+import {setRuntimeFetch} from '@/src/platform/http/runtime';
 import {describe, expect, it, vi} from 'vitest';
 import {Config} from '@/src/core/config/model';
 import type {PrivacyActivityInput} from '@/src/core/privacy/activity';
@@ -42,6 +45,53 @@ function setup(
 }
 
 describe('privacy provider adapter', () => {
+  it('dispatches masked video AI JSON via OpenAI with an independent model and restores quoted terms locally', async () => {
+    const config = current();
+    config.model.openai = 'page-model';
+    config.token.openai = 'fixture-key-never-send-as-content';
+    config.enableAIContext = false;
+    config.user_role.openai = 'Ordinary page translation template';
+    config.glossaryEnabled = true;
+    config.glossaryLibraries = [{id: 'fixture', name: 'Fixture', enabled: true, sourceLanguage: '', targetLanguage: 'zh-hans', domains: [],
+      entries: [{id: 'agent', source: 'agent', target: '智能体"甲"', caseSensitive: false}]}];
+    const {broker} = setup(config, request => translateWithOpenAICompatibleAiSdk(request));
+    const fallback = createTranslationRequestFallback<TranslationRequestContext>({
+      translate: broker.translateWithCache, serializeError: error => {throw error;},
+    });
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      const data = JSON.parse(body.messages.at(-1).content.split('\n').at(-1));
+      const content = JSON.stringify({segments: data.units.map(({id, text}: {id: number; text: string}) =>
+        ({endId: id, translation: translated(text)}))});
+      return new Response(JSON.stringify({
+        id: 'chatcmpl-test', object: 'chat.completion', created: 1, model: 'video-model',
+        choices: [{index: 0, message: {role: 'assistant', content}, finish_reason: 'stop'}],
+      }), {status: 200, headers: {'content-type': 'application/json'}});
+    });
+    setRuntimeFetch(fetchMock);
+    try {
+      const response = await fallback.handle({
+        origin: 'Contact demo@example.test\nHello agent', videoAiFirstId: 2,
+        context: 'Before: first@example.test', subtitleContext: 'After: next@example.test',
+        sourceLanguage: 'en', targetLanguage: 'zh-Hans', glossaryContext: 'video', glossaryIds: ['fixture'],
+        enableAIContext: false, enableNativeBatch: false, useCache: false,
+        serviceOverride: 'openai', modelOverride: 'video-model', clientRequestId: 'video-2',
+      }, {sender: {tab: {id: 1}, url: 'https://www.youtube.com/watch?v=12345678901'}});
+      expect(fetchMock).toHaveBeenCalledOnce();
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(String(url)).toBe('https://api.openai.com/v1/chat/completions');
+      const raw = String(init?.body);
+      expect(JSON.parse(raw)).toMatchObject({model: 'video-model'});
+      expect(raw).toContain('__FRP_');
+      expect(raw).toContain('__FRTERM_');
+      expect(raw).not.toMatch(/fixture-key|@example|智能体|Ordinary page translation template/);
+      expect(JSON.parse(String(response))).toEqual({segments: [
+        {endId: 2, translation: '请联系 demo@example.test'}, {endId: 3, translation: '你好 智能体"甲"'},
+      ]});
+    } finally {
+      setRuntimeFetch();
+    }
+  });
   it('keeps privacy and glossary placeholders together in the actual AI payload and restores only locally', () => {
     const config = current(); config.service = 'openai'; config.glossaryEnabled = true;
     config.glossaryLibraries = [{id: 'fixture', name: 'Fixture', enabled: true, sourceLanguage: '', targetLanguage: 'zh-hans', domains: [],

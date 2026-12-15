@@ -14,6 +14,7 @@ export interface ContentPageAvailabilityDependencies {
     isEnabled(): boolean;
     isPageFeaturesActive(): boolean;
     isVideoPage(): boolean;
+    shouldMountVideoEarly?(): boolean;
     getPageIdentity?(): string;
     shouldAutomaticallyTranslate(): boolean;
     isFullPageTranslationActive(): boolean;
@@ -108,7 +109,10 @@ export function createContentPageAvailabilityRuntime(
             const activation = dependencies.activatePageFeatures();
             // composition root 在首个 await 前发布 featureController 并安装样式。
             // 全文会话自持 DOM observer 和取消域，不必等待 share-card 等 UI 完成。
-            if (dependencies.isEnabled() && dependencies.isPageFeaturesActive()) refreshAutoTranslation();
+            if (dependencies.isEnabled() && dependencies.isPageFeaturesActive()) {
+                if (dependencies.shouldMountVideoEarly?.()) syncVideoSubtitlePage();
+                refreshAutoTranslation();
+            }
             await activation;
             if (!dependencies.isEnabled()) {
                 disablePageRuntime();

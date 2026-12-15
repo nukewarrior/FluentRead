@@ -112,7 +112,7 @@ export type TranslationProviderRequest<TOrigin = string | string[]> = Translatio
     & TranslationProviderRequestContext
     & {
         origin: TOrigin;
-        /** 仅摘要请求使用；普通正文 provider 可忽略。 */
+        /** 仅后台为摘要、视频断句等结构化任务生成；普通正文 provider 可忽略。 */
         summaryPrompt?: string;
         summarySystemPrompt?: string;
     };
@@ -141,6 +141,8 @@ export interface TranslationRequestMessageBase {
     discourseContext?: string;
     /** 来自 SRT/VTT/ASS 的邻接 cue 原文；文档字幕请求独立携带，不受网页上下文开关影响。 */
     subtitleContext?: string;
+    /** 视频 AI 断句请求的首个连续单元 ID；origin 的每行对应一个单元。 */
+    videoAiFirstId?: number;
     /** 漫画气泡与旁白对白语境标记；仅由后台受信漫画翻译事务设置，用于漫画提示词与缓存隔离。 */
     mangaContext?: boolean;
     /** 当前请求是否允许 AI 网页上下文；全文翻译会显式携带会话启动时的冻结值。 */

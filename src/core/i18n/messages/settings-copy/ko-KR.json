@@ -150,6 +150,8 @@
     "settings.selection.triggerAdvanced": "표시 지연",
     "settings.selection.instructionsTitle": "사용자 지정 지침",
     "settings.video.advancedAppearance": "자막 외관 미세 조정",
+    "settings.video.youtubeAiSegmentation": "YouTube AI 문장 분리 및 미리 번역",
+    "settings.video.youtubeAiSegmentationDescription": "YouTube 주문형 영상의 영어 자동 자막에만 적용됩니다. 선택한 영상 AI 번역 서비스에 자막 텍스트를 보내 문장을 나누고 미리 번역하며, 오디오를 수집하거나 재생을 멈추지 않습니다.",
     "settings.video.localAiSummary": "로컬 AI 자막 인식",
     "settings.image.resourcesTitle": "인식 리소스 및 처리 백엔드",
     "settings.image.sitesTitle": "지원 만화 사이트",
