@@ -1121,6 +1121,7 @@ export const zhTWMessages: MessageCatalog = {
     'video.aiReadingAudio': '讀取音訊中…',
     'video.aiTranscribing': '辨識 {percent}%',
     'video.aiTranslating': '翻譯 {percent}%',
+    'video.aiPartial': 'AI 部分字幕',
     'video.aiReady': '已就緒',
     'video.aiPreparing': '準備中…',
     'video.aiCheckingModel': '檢查模型中…',

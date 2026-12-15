@@ -4,7 +4,7 @@
  * 主要内容：同步读取已完成译文并刷新 LRU 活跃度（上限 160 条），使双语在同一次更新中显示；基于 retryBackoff 区分永久错误、限流共享冷却（到期单探针恢复）与单句瞬态指数退避，暴露只读 getFailureStatus 供 UI/运行时展示状态和一键重试；支持跳转抢占取消在途旧预取，复用未变预取窗口并跳过已缓存/在途预取的重复集合与正则开销，以版本隔离清理前的迟到结果。
  * 模块边界：只调用注入的翻译函数，不读取配置、网络或播放器；轨道和配置变化由 runtime 显式 clear。
  */
-import {VideoTranslationScheduler} from './translationScheduler';
+import {VideoTranslationScheduler, type VideoTranslationBatch} from './translationScheduler';
 import {normalizeVideoCaptionText, VideoSubtitlePretranslationWindow} from './subtitleLogic';
 import {classifyVideoError, computeBackoffDelayMs} from './retryBackoff';
 import type {VideoCueIdentity} from './readingMemory';
@@ -42,9 +42,9 @@ export class VideoTranslationCache {
 
   constructor(
     translate: (text: string, signal: AbortSignal, identity?: VideoCueIdentity) => Promise<string>,
-    private readonly options: {random?: () => number; identifyCue?: (cue: VideoSubtitleCue) => VideoCueIdentity | undefined} = {},
+    private readonly options: {random?: () => number; batch?: VideoTranslationBatch; identifyCue?: (cue: VideoSubtitleCue) => VideoCueIdentity | undefined} = {},
   ) {
-    this.translationScheduler = new VideoTranslationScheduler(translate);
+    this.translationScheduler = new VideoTranslationScheduler(translate, options.batch);
   }
 
   private resetCircuitState(): void {
@@ -150,12 +150,29 @@ export class VideoTranslationCache {
       const keys = this.lastPrimedKeys.length > 0 ? new Set(this.lastPrimedKeys) : EMPTY_STRING_SET;
       this.retainPrefetchesFromKeys(keys);
     }
+    // 稳定播放时八句窗口通常每次只移入一个新句，不能每滑一步就发单句请求。
+    // 仅在前方已有三句译文、下一未译句还在六秒外且轨道未到末尾时，允许等下一轮凑齐三句。
+    let deferTail = false;
+    if (selected.length && this.translationScheduler.canBatch && selected.at(-1) !== cues.at(-1)) {
+      let ready = 0, missing = 0, nearestMs = Infinity;
+      for (let index = 0; index < selected.length; index += 1) {
+        const {startMs} = selected[index]!;
+        if (startMs <= currentMs) continue;
+        const key = this.lastPrimedKeys[index]!;
+        if (this.translatedVideoCache.has(key)) ready += 1;
+        else if (!this.inFlightVideoTranslations.has(key)) {
+          missing += 1;
+          nearestMs = Math.min(nearestMs, startMs - currentMs);
+        }
+      }
+      deferTail = ready >= 3 && missing < 3 && nearestMs > 6_000 * Math.max(1, playbackRate);
+    }
     for (let index = 0; index < selected.length; index += 1) {
       const key = this.lastPrimedKeys[index]!;
       if (this.translatedVideoCache.has(key)) continue;
       const cue = selected[index]!;
       const prefetch = cue.startMs > currentMs;
-      if (prefetch && this.inFlightVideoTranslations.has(key)) continue;
+      if (prefetch && (deferTail || this.inFlightVideoTranslations.has(key))) continue;
       void request(cue.text, prefetch, cue).catch(() => undefined);
     }
   }
@@ -203,9 +220,12 @@ export class VideoTranslationCache {
         if (!result) throw new Error('视频字幕翻译返回空内容');
         if (requestVersion === this.pretranslationCacheVersion) {
           this.videoTranslationFailures.delete(key);
-          this.sharedCooldownUntil = 0;
-          this.rateLimitAttempts = 0;
-          if (this.videoTranslationFailures.size === 0) this.lastFailureMessage = '';
+          // 429 之后迟到的兄弟批次成功不能提早解除供应商冷却。
+          if (!this.permanentFailure && (this.sharedCooldownUntil === 0 || this.activeProbe === pendingRequest)) {
+            this.sharedCooldownUntil = 0;
+            this.rateLimitAttempts = 0;
+            if (this.videoTranslationFailures.size === 0) this.lastFailureMessage = '';
+          }
           this.touchCached(key, result);
           this.visibleRevision += 1;
           if (this.translatedVideoCache.size > MAX_CACHE_ENTRIES) {

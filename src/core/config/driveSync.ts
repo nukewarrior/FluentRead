@@ -331,6 +331,7 @@ const VISIBLE_FIELDS: Record<string, string> = {
     areaVisionPrompt: '模型识图提示词', modelVision: '模型识图能力覆盖',
     videoCourseAutoStart: '课程网站自动翻译', videoService: '视频翻译服务', videoSourceLanguage: '视频原语言',
     videoGlossaryIds: '字幕术语库', videoSubtitleDisplayMode: '视频字幕显示模式',
+    videoSubtitleYoutubeSemanticSegmentation: 'YouTube 自动字幕断句', videoSubtitleYoutubeBatchTranslation: 'YouTube 字幕批量预译',
     privacyProtection: '翻译隐私防护', aiRequestTimeoutMs: 'AI 翻译请求超时',
     serviceRequestLimits: '服务请求限制', modelRequestLimits: '模型请求限制',
     freeTranslationOrder: '免费翻译顺序', freeTranslationMode: '免费翻译分配方式', myMemoryEmail: 'MyMemory 邮箱',

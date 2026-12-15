@@ -94,6 +94,8 @@ export interface VideoAiFullCaptureOptions {
   capturePlayback?: (media: HTMLMediaElement) => boolean;
   /** 快速音轨读取未命中后（例如桥接晚于页面 GraphQL 加载的 X MSE 视频），可安全回退到只读播放采集。 */
   fallbackToPlayback?: (media: HTMLMediaElement) => boolean;
+  /** 允许把跳转或倍速变化前已读取的片段正常收尾，绝不拼接跳转后的音频。 */
+  finishOnDiscontinuity?: () => boolean;
   /** 由扩展组合层提供的静态 AudioWorklet 地址；旧调用方可保留兼容采集器。 */
   pcmWorkletUrl?: string;
   getModel: () => unknown;
@@ -684,7 +686,13 @@ export class VideoAiFullCaptureController {
         }, FULL_CAPTURE_FINALIZE_DELAY_MS);
       };
       audioVideo.addEventListener('ended', handleVideoEnded);
-      const discontinuity = () => this.fail(new Error('媒体位置或倍速已改变，请重新开始本地字幕'));
+      const discontinuity = () => {
+        if (this.audioHasSpeech && this.options.finishOnDiscontinuity?.()) {
+          void this.finishCapture(epoch);
+          return;
+        }
+        this.fail(new Error('媒体位置或倍速已改变，请重新开始本地字幕'));
+      };
       if (playback) {video.addEventListener('seeking', discontinuity); video.addEventListener('ratechange', discontinuity);}
       this.videoEndedCleanup = () => {
         audioVideo.removeEventListener('ended', handleVideoEnded);

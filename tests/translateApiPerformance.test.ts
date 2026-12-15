@@ -67,7 +67,7 @@ vi.mock('@/src/core/config/catalog', async (importOriginal) => {
 vi.mock('@/src/services/translation/context', () => ({getPageTranslationContext: mocks.getPageTranslationContext}));
 vi.mock('@/src/core/config/validation', () => ({getMissingCredentialMessage: mocks.getMissingCredentialMessage}));
 
-import {cancelAllTranslations, getTranslationTimeout, translateText, translateTextBatch, translateVideoText} from '@/src/services/translation/client';
+import {cancelAllTranslations, getTranslationTimeout, translateText, translateTextBatch, translateVideoText, translateVideoTextBatch} from '@/src/services/translation/client';
 import {
   createTranslationCancelHandler,
   createTranslationRequestFallback,
@@ -1349,6 +1349,28 @@ describe('translation API request lifecycle performance', () => {
     }));
   });
 
+
+  it('sends upcoming cues through one video-scoped AI request, with stable slots and bounded context', async () => {
+    mocks.config.videoService = 'mock-ai';
+    mocks.config.videoGlossaryIds = ['captions'];
+    const controller = new AbortController();
+    const origins = ['Right.', 'Turn.', 'Right.'];
+    const result = ['对。', '转弯。', '向右。'];
+    mocks.sendMessage.mockResolvedValue(result);
+    const pending = translateVideoTextBatch(origins, controller.signal, {subtitleContext: 'a'.repeat(2000)});
+    origins.reverse(); origins[1] = 'changed';
+    await expect(pending).resolves.toEqual(result);
+    expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      serviceOverride: 'mock-ai', modelOverride: 'mock-ai-model', glossaryIds: ['captions'], glossaryContext: 'video',
+      origin: ['Right.', 'Turn.', 'Right.'], subtitleContext: 'a'.repeat(1200), aiMultiSegment: true, clientRequestId: expect.any(String),
+    }));
+    mocks.sendMessage.mockResolvedValueOnce(['only one']);
+    await expect(translateVideoTextBatch(origins, controller.signal)).rejects.toMatchObject({code: 'AI_MULTI_SEGMENT_RESPONSE_INVALID'});
+    await expect(translateVideoTextBatch([], controller.signal)).resolves.toEqual([]);
+    controller.abort();
+    await expect(translateVideoTextBatch(origins, controller.signal)).rejects.toMatchObject({name: 'AbortError'});
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(2);
+  });
 
   it('video requests inherit the current webpage service and model while preserving an explicit override', async () => {
     mocks.config.videoService = '';

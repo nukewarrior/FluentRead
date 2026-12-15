@@ -1692,6 +1692,18 @@ describe('HTML live and long-media playback capture', () => {
     f.capturedTrack.emitEnded(); await vi.waitFor(() => expect(f.controller.getPhase()).toBe('ready'));
     expect(f.complete).toHaveBeenCalledOnce(); expect(f.error).not.toHaveBeenCalled(); f.controller.destroy();
   });
+  it.each(['seeking', 'ratechange'])('finishes an opted-in playback range before %s without stitching audio', async event => {
+    const f = live({finishOnDiscontinuity: () => true});
+    f.controller.start();
+    for (let n = 0; n < 8; n++) await Promise.resolve();
+    FullFakeContext.instances.at(-1)!.processor.emit(new Float32Array(32000).fill(.04));
+    f.source.currentTime = 10; f.source.emit(event);
+    expect(f.source.listenerCount(event)).toBe(0);
+    await vi.waitFor(() => expect(f.controller.getPhase()).toBe('ready'));
+    expect(f.complete.mock.calls[0]![0][0]!.startMs).toBeGreaterThanOrEqual(68000);
+    expect(f.stop).toHaveBeenCalled(); expect(f.error).not.toHaveBeenCalled();
+    f.controller.destroy();
+  });
   it.each(['seeking', 'ratechange'])('invalidates discontinuous %s timestamps and cleans listeners', async event => {
     const f = live(); f.controller.start();
     for (let n = 0; n < 8; n++) await Promise.resolve();

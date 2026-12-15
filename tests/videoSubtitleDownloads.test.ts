@@ -26,6 +26,77 @@ function fixture(overrides: Partial<Ports> = {}) {
 }
 
 describe('字幕下载与人工轨优先', () => {
+    it('英文自动轨的捕获与直接下载复用播放断句，不再把短译文合并为一条', async () => {
+        const cues = ['I have a', 'new idea.', 'Next sentence.', 'Last one.'].map((text, i) => ({...cue, text, startMs: i * 1000}));
+        const url = 'https://www.youtube.com/api/timedtext?v=abc&lang=en';
+        const f = fixture({captured: () => [{url: url + '&kind=asr', cues}],
+            translate: async source => source.startsWith('I have') ? '甲' : source.startsWith('Next') ? '乙' : '丙'});
+        f.config.videoSubtitleYoutubeSemanticSegmentation = true;
+        await f.downloads.original(f.menu, f.button, () => 'error');
+        expect(f.save.mock.calls[0][2].map((item: typeof cue) => item.text)).toEqual(['I have a new idea.', 'Next sentence.', 'Last one.']);
+        await f.downloads.translated(f.menu, f.button, false);
+        expect(f.save.mock.calls[1][2].map((item: typeof cue) => item.text)).toEqual(['甲', '乙', '丙']);
+        expect(f.save.mock.calls[1][0]).toContain('00:00:02,000 --> 00:00:03,000');
+        f.ports.captured = () => [];
+        f.ports.request = vi.fn(async () => new Response(JSON.stringify({events: cues.map(item => ({
+            tStartMs: item.startMs, dDurationMs: item.durationMs, segs: [{utf8: item.text}],
+        }))})));
+        const script = f.document.createElement('script');
+        script.textContent = 'var ytInitialPlayerResponse=' + JSON.stringify({captions: {playerCaptionsTracklistRenderer: {
+            captionTracks: [{baseUrl: url, languageCode: 'en', kind: 'asr'}],
+        }}});
+        f.document.body.appendChild(script);
+        await f.downloads.translated(f.menu, f.button, true);
+        expect(f.save.mock.calls[2][2][0]).toMatchObject({text: 'I have a new idea.\n甲', durationMs: 2000});
+        expect(f.remember.mock.calls[0][0].cues).toHaveLength(4);
+        f.downloads.destroy();
+    });
+    it('YouTube 播放识别冻结稳定句，原文、译文和双语都只标记一次 partial，不请求原生轨', async () => {
+        const live = [{...cue, startMs: 12345}];
+        const human = {ready: vi.fn(), at: vi.fn(() => 'Wrong native translation')};
+        const f = fixture({captured: () => [], isAiActive: () => true, isAiComplete: () => false,
+            youtubePlaybackCues: () => live, human});
+        const snapshot = await f.downloads.resolve();
+        live[0]!.text = 'Updated caption.';
+        expect(snapshot.cues[0]!.text).toBe(cue.text);
+        await f.downloads.original(f.menu, f.button, () => '错误');
+        expect(f.save.mock.calls[0]![0]).toContain('00:00:12,345 --> 00:00:13,345');
+        expect(f.save.mock.calls[0]![1]).toBe('ai-partial');
+        expect(f.status).toHaveBeenLastCalledWith(f.menu, 'video.aiPartial · video.downloaded', 2400);
+        for (const bilingual of [false, true]) {
+            await f.downloads.translated(f.menu, f.button, bilingual);
+            const [srt, language] = f.save.mock.calls.at(-1)!;
+            expect(language).toBe('zh-Hans-' + (bilingual ? 'bilingual' : 'translated') + '-partial');
+            expect(srt).toContain((bilingual ? 'Updated caption.\n' : '') + '译文：Updated caption.');
+            expect(f.status).toHaveBeenLastCalledWith(f.menu, 'video.aiPartial · video.downloaded', 2200);
+        }
+        expect(human.ready).not.toHaveBeenCalled(); expect(human.at).not.toHaveBeenCalled();
+        expect(f.ports.request).not.toHaveBeenCalled();
+        f.downloads.destroy();
+    });
+    it('YouTube 识别没有稳定句时不回退到无关轨，停止或原生接管后不再导出旧 AI 字幕', async () => {
+        let playback: typeof cue[] | null = [];
+        const f = fixture({youtubePlaybackCues: () => playback, aiCues: () => [{...cue, text: 'Not current'}]});
+        await expect(f.downloads.resolve()).rejects.toThrow('video.sourcePreparing');
+        await f.downloads.original(f.menu, f.button, () => 'unexpected error');
+        expect(f.status).toHaveBeenLastCalledWith(f.menu, 'video.sourcePreparing', 3200);
+        await f.downloads.translated(f.menu, f.button, true);
+        expect(f.status).toHaveBeenLastCalledWith(f.menu, 'video.sourcePreparing', 2200);
+        expect(f.save).not.toHaveBeenCalled();
+        playback = null;
+        await expect(f.downloads.resolve()).resolves.toEqual({languageCode: 'en', cues: [cue]});
+        f.downloads.destroy();
+    });
+    it('YouTube 部分字幕仅导出现有翻译时保留实际时间轴和缺口提示', async () => {
+        const f = fixture({youtubePlaybackCues: () => [cue, {...cue, startMs: 3000, text: 'Missing.'}],
+            peek: source => source === cue.text ? '可用' : undefined, confirm: async () => 'existing'});
+        await f.downloads.translated(f.menu, f.button, true);
+        expect(f.save.mock.calls[0]![1]).toBe('zh-Hans-bilingual-partial');
+        expect(f.save.mock.calls[0]![0]).not.toContain('Missing.');
+        expect(f.status).toHaveBeenLastCalledWith(f.menu, 'video.aiPartial · video.exportedPartial', 2200);
+        expect(f.translate).not.toHaveBeenCalled();
+        f.downloads.destroy();
+    });
     it('导出对同文异义按 cue 计费及回填，部分已缓存时仍引用完整时间轴', async () => {
         const cues = ['Which way?', 'Right.', 'You agree?', 'Right.'].map((text, i) =>
             ({text, startMs: i * 3000, durationMs: 1000}));

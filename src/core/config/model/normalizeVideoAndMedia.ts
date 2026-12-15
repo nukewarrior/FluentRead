@@ -63,6 +63,8 @@ export function normalizeVideoAndMediaConfig(normalized: Config, source: Partial
     if (!['bilingual', 'translation-only', 'original-only'].includes(normalized.videoSubtitleDisplayMode)) {
         normalized.videoSubtitleDisplayMode = 'bilingual';
     }
+    normalized.videoSubtitleYoutubeSemanticSegmentation = source.videoSubtitleYoutubeSemanticSegmentation === true;
+    normalized.videoSubtitleYoutubeBatchTranslation = source.videoSubtitleYoutubeBatchTranslation === true;
     if (typeof normalized.videoSubtitleModeHotkeyEnabled !== 'boolean') {
         normalized.videoSubtitleModeHotkeyEnabled = false;
     }

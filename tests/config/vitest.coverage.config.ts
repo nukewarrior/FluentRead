@@ -1513,6 +1513,7 @@ export default defineConfig({
                 'src/features/full-page-translation/ui/wholePageBarPublic.ts',
                 'src/features/video-subtitle/content/youtubeNoCaption.ts',
                 'src/features/video-subtitle/content/youtubePlaybackState.ts',
+                'src/features/video-subtitle/content/youtubeSemanticTimeline.ts',
             ],
             exclude: ['**/*.d.ts'],
             thresholds: {

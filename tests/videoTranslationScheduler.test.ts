@@ -277,3 +277,94 @@ describe('VideoTranslationScheduler', () => {
     expect(neverCalled).not.toHaveBeenCalled();
   });
 });
+
+describe('YouTube small-batch prefetch', () => {
+  const id = (i: number) => ({key: 'cue:' + i, context: () => 'nearby'});
+  const submit = (scheduler: VideoTranslationScheduler, count: number) =>
+    Array.from({length: count}, (_, index) => scheduler.request('same', true, id(index)));
+
+  it('reserves a current lane, maps repeated text by cue identity, and retries only missing IDs', async () => {
+    const releases: Array<() => void> = [];
+    const batches: number[] = [];
+    const single = vi.fn(async (source: string) => 'single:' + source);
+    const scheduler = new VideoTranslationScheduler(single, {
+      enabled: () => true,
+      translate: items => new Promise(resolve => {
+        batches.push(items.length);
+        releases.push(() => resolve(new Map([...items].reverse().filter(item => item.key !== 'cue:2')
+          .map(item => [item.key, 'translated:' + item.key]))));
+      }),
+    });
+    const promises = submit(scheduler, 8);
+    await tick();
+    expect(batches).toEqual([4, 4]);
+    await expect(scheduler.request('now')).resolves.toBe('single:now');
+    expect(scheduler.request('same', false, id(1))).toBe(promises[1]);
+    releases.forEach(release => release());
+    expect(await Promise.all(promises)).toEqual(promises.map((_, i) => i === 2 ? 'single:same' : 'translated:cue:' + i));
+    expect(single).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not wait for a batch to fill; pending promotion takes the single path immediately', async () => {
+    const single = vi.fn(async () => 'single');
+    const batch = vi.fn(async () => new Map<string, string>());
+    const scheduler = new VideoTranslationScheduler(single, {enabled: () => true, translate: batch});
+    const pending = submit(scheduler, 3);
+    expect(scheduler.request('same', false, id(1))).toBe(pending[1]);
+    await Promise.all(pending);
+    expect(single.mock.calls).toHaveLength(3);
+    expect(batch).not.toHaveBeenCalled();
+  });
+
+  it('aborts a whole discarded batch while keeping a retained sibling and ignoring late responses', async () => {
+    const groups: Array<{signal: AbortSignal; finish: () => void}> = [];
+    const scheduler = new VideoTranslationScheduler(async () => 'single', {
+      enabled: () => true,
+      translate: (items, signal) => new Promise(resolve =>
+        groups.push({signal, finish: () => resolve(new Map(items.map(item => [item.key, item.source])))})),
+    });
+    const jobs = Promise.allSettled(submit(scheduler, 6));
+    await tick();
+    expect(scheduler.abortPrefetchesNotIn(new Set(['cue:0']))).toHaveLength(5);
+    expect(groups.map(group => group.signal.aborted)).toEqual([false, true]);
+    groups.forEach(group => group.finish());
+    expect(await jobs).toEqual([{status: 'fulfilled', value: 'same'}, ...Array(5).fill({
+      status: 'rejected', reason: expect.objectContaining({name: 'AbortError'}),
+    })]);
+    const more = Promise.allSettled(submit(scheduler, 3));
+    await tick();
+    scheduler.clear();
+    expect(groups.at(-1)!.signal.aborted).toBe(true);
+    groups.at(-1)!.finish();
+    expect((await more).every(item => item.status === 'rejected')).toBe(true);
+  });
+
+  it('never starts single repairs when a concurrent batch just hit a 429', async () => {
+    const single = vi.fn(async () => 'single');
+    const limit = Object.assign(new Error('cooldown'), {statusCode: 429});
+    const batch = vi.fn(async () => new Map<string, string>()).mockRejectedValueOnce(limit);
+    const scheduler = new VideoTranslationScheduler(single, {enabled: () => true, translate: batch});
+    const settled = await Promise.allSettled(submit(scheduler, 8));
+    expect(settled.every(item => item.status === 'rejected')).toBe(true);
+    expect(batch).toHaveBeenCalledTimes(2);
+    expect(single).not.toHaveBeenCalled();
+  });
+
+  it('falls back to singles once on invalid protocol, not on rate limits', async () => {
+    const single = vi.fn(async () => 'single');
+    const batch = vi.fn(async (): Promise<Map<string, string>> => {
+      throw Object.assign(new Error('bad slots'), {code: 'AI_MULTI_SEGMENT_RESPONSE_INVALID'});
+    });
+    const scheduler = new VideoTranslationScheduler(single, {enabled: () => true, translate: batch});
+    await expect(Promise.all(submit(scheduler, 3))).resolves.toEqual(['single', 'single', 'single']);
+    await tick();
+    await Promise.all(submit(scheduler, 3));
+    expect(batch).toHaveBeenCalledOnce();
+    scheduler.clear();
+    batch.mockRejectedValue(Object.assign(new Error('throttled'), {statusCode: 429}));
+    const results = await Promise.allSettled(submit(scheduler, 12));
+    expect(results.every(item => item.status === 'rejected')).toBe(true);
+    expect(batch).toHaveBeenCalledTimes(3);
+    expect(single).toHaveBeenCalledTimes(6);
+  });
+});

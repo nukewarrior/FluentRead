@@ -16,6 +16,7 @@ import {isClearlyWrongLanguageResponse, isLikelyUntranslatedResponse} from '@/sr
 import {NativeBatchResponseError} from '@/src/core/translation/nativeBatch';
 import {createImageTranslationBackgroundHandlers, IMAGE_TRANSLATE_TEXTS_MESSAGE_TYPE} from '@/src/features/image-translation/background/handlers';
 import {createTranslationRequestFallback, type TranslationRequestContext} from '@/src/app/background/handlers/translation';
+import {parseCompactBatch} from '@/src/services/translation/compactBatch';
 import {serializeTranslationError} from '@/src/services/translation/errors';
 import {serializeTranslationSlots} from '@/src/core/translation/slotProtocol';
 import {sha256Hex} from '@/src/shared/function/sha256';
@@ -3079,6 +3080,29 @@ describe('translation broker', () => {
         ]);
         expect(mocks.service.mock.calls.filter(([message]) => !message.summaryPrompt)).toHaveLength(2);
         warning.mockRestore();
+    });
+
+    it('视频槽协议禁止重复、越界、类型错误和匿名数组，文档批次仍要求完整有序', () => {
+        for (const payload of ['[[0,"甲"],[0,"乙"]]', '[[2,"甲"]]', '[[1,3]]', '["甲","乙"]']) {
+            expect(() => parseCompactBatch(payload, 2, true)).toThrow('批量翻译返回格式异常');
+        }
+        expect(() => parseCompactBatch('[[1,"乙"],[0,"甲"]]', 2)).toThrow('批量翻译返回格式异常');
+    });
+
+    it('YouTube 视频预取通过一个多段 provider 请求按 ID 回填重复原文、乱序结果，只修复缺失的槽', async () => {
+        mocks.config.service = 'aiSdk';
+        const origin = ['Right.', 'First turn', 'Right.', 'Finish'];
+        mocks.service.mockResolvedValueOnce('[[2,"没错。"],[0,"往右。"],[3,"结束"]]')
+            .mockResolvedValueOnce('第一个转弯');
+        const request = {origin, aiMultiSegment: true, glossaryContext: 'video' as const,
+            subtitleContext: 'Context anchor cue positions: 1, 2, 3, 4'};
+        await expect(translateWithCache(request)).resolves.toEqual(['往右。', '第一个转弯', '没错。', '结束']);
+        expect(mocks.service).toHaveBeenCalledTimes(2);
+        expect(mocks.service.mock.calls[0]![0]).toMatchObject({origin: JSON.stringify(origin), subtitleContext: request.subtitleContext});
+        expect(mocks.service.mock.calls[1]![0].origin).toBe('First turn');
+        await flushMicrotasks();
+        await expect(translateWithCache(request)).resolves.toEqual(['往右。', '第一个转弯', '没错。', '结束']);
+        expect(mocks.service).toHaveBeenCalledTimes(2);
     });
 
     it('AI 多段模式只发一次字符串 provider 请求，并严格校验标记后逐段缓存', async () => {

@@ -1113,6 +1113,7 @@ export const enUSMessages = {
     'video.aiReadingAudio': 'Reading audio…',
     'video.aiTranscribing': 'Transcribing {percent}%',
     'video.aiTranslating': 'Translating {percent}%',
+    'video.aiPartial': 'Partial AI captions',
     'video.aiReady': 'Ready',
     'video.aiPreparing': 'Preparing…',
     'video.aiCheckingModel': 'Checking model…',

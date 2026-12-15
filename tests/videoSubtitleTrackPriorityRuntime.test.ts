@@ -10,7 +10,7 @@ import {parseHTML} from 'linkedom';
 const ports = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
   subscribers: new Set<(value: unknown) => void>(),
-  translate: vi.fn(), annotate: vi.fn(), send: vi.fn(), fetch: vi.fn(), patch: vi.fn(), watchProgress: vi.fn(), stopProgress: vi.fn(),
+  batch: vi.fn(), translate: vi.fn(), annotate: vi.fn(), send: vi.fn(), fetch: vi.fn(), patch: vi.fn(), watchProgress: vi.fn(), stopProgress: vi.fn(),
 }));
 vi.mock('@/src/services/config/store', () => ({
   config: ports.config,
@@ -24,7 +24,7 @@ vi.mock('@/src/services/config/store', () => ({
     for (const listener of [...ports.subscribers]) listener(ports.config);
   },
 }));
-vi.mock('@/src/services/translation/client', () => ({translateVideoText: ports.translate}));
+vi.mock('@/src/services/translation/client', () => ({translateVideoText: ports.translate, translateVideoTextBatch: ports.batch}));
 vi.mock('@/src/features/video-subtitle/content/readingAnnotationClient', () => ({annotateVideoReading: ports.annotate}));
 vi.mock('@/src/platform/browser/runtimeMessages', () => ({sendRuntimeMessage: ports.send}));
 vi.mock('webextension-polyfill', () => ({default: {runtime: {getURL: (path: string) => 'chrome-extension://fixture/' + path}}}));
@@ -2223,6 +2223,31 @@ describe('public mounted YouTube nonfinite time and human track fallback', () =>
 });
 
 
+it('英文 ASR 断句开关切换只重用当前原轨；拖动后按播放器时间切换并恢复原句', async () => {
+  Object.assign(ports.config, {videoPreferHumanSubtitles: false, videoSubtitleYoutubeSemanticSegmentation: true});
+  const f = fixture(undefined, 'youtube'); f.video.currentTime = 0.4;
+  f.setCaption('Today we need'); const dispose = f.start();
+  const cues = [
+    {startMs: 0, durationMs: 1000, text: 'Today we need'},
+    {startMs: 1000, durationMs: 1200, text: 'a new plan.'},
+    {startMs: 2300, durationMs: 1600, text: 'Let us go!'},
+  ];
+  f.emitTimedText(cues, 'https://www.youtube.com/api/timedtext?v=cue-proof&lang=en&kind=asr');
+  await vi.advanceTimersByTimeAsync(300);
+  const combined = 'Today we need a new plan.';
+  expect(f.displayed()).toMatchObject({source: combined, translated: translation(combined)});
+  f.video.currentTime = 2.6; f.emitVideo('seeked'); await vi.advanceTimersByTimeAsync(300);
+  expect(f.displayed().source).toBe('Let us go!');
+  f.video.currentTime = .35; f.emitVideo('seeked'); await vi.advanceTimersByTimeAsync(300);
+  expect(f.displayed().source).toBe(combined);
+  f.changeConfig({videoSubtitleYoutubeSemanticSegmentation: false}); await vi.advanceTimersByTimeAsync(300);
+  expect(f.displayed().source).toBe('Today we need');
+  f.changeConfig({videoSubtitleYoutubeSemanticSegmentation: true}); await vi.advanceTimersByTimeAsync(300);
+  expect(f.displayed().source).toBe(combined);
+  expect(ports.fetch).not.toHaveBeenCalled();
+  dispose();
+});
+
 it('YouTube 同语言切换命名字幕轨时撤销旧翻译，签名刷新不误触发切轨', async () => {
   const tasks: Array<{source: string; signal: AbortSignal; resolve: (text: string) => void}> = [];
   ports.translate.mockImplementation((source: string, signal: AbortSignal) => {
@@ -2470,7 +2495,7 @@ describe('standard HTML media through the public subtitle mount', () => {
 });
 
 describe('YouTube local playback ASR opt-in', () => {
-  it('requires a fresh trusted confirmation even with a cached model; ads, native tracks and off revoke consent', async () => {
+  async function youtubeAsrFixture() {
     const f = fixture(undefined, 'youtube');
     f.window.location.search = '?v=abc12345678';
     const cc = f.player.querySelector('.ytp-subtitles-button')!;
@@ -2483,7 +2508,8 @@ describe('YouTube local playback ASR opt-in', () => {
     const track = Object.assign(new f.window.EventTarget(), {stop});
     const capture = vi.fn(() => ({getAudioTracks: () => [track], getTracks: () => [track]}));
     Object.assign(f.video, {captureStream: capture});
-    const audioNode = {connect: vi.fn(), disconnect: vi.fn(), gain: {value: 1}};
+    const audioNode = {connect: vi.fn(), disconnect: vi.fn(), gain: {value: 1},
+      onaudioprocess: null as null | ((event: {inputBuffer: {numberOfChannels: number; sampleRate: number; getChannelData(): Float32Array}}) => void)};
     class PlaybackContext {
       createMediaStreamSource() {return audioNode;}
       createScriptProcessor() {return audioNode;}
@@ -2495,13 +2521,97 @@ describe('YouTube local playback ASR opt-in', () => {
     vi.stubGlobal('AudioContext', PlaybackContext);
     defineBrowserPort(f.window, 'AudioContext', {configurable: true, value: PlaybackContext});
     ports.send.mockImplementation(async (message: {type: string}) =>
-      message.type === 'fluentReadGetLocalVideoModelState' ? {success: true, models: ['tiny']} : {success: true});
+      message.type === 'fluentReadGetLocalVideoModelState' ? {success: true, models: ['tiny']}
+        : message.type === 'fluentReadTranscribeLocalVideoAudio'
+          ? {success: true, text: 'This is the local speech.', segments: [{startMs: 0, endMs: 1500, text: 'This is the local speech.'}]}
+          : {success: true});
     f.start(); await settle();
     const entry = f.document.getElementById(VIDEO_TRANSLATION_BUTTON_ID)!;
     dispatchVideoClick(f, entry); await settle();
     const menu = f.document.getElementById(VIDEO_TRANSLATION_MENU_ID)!;
     const group = menu.querySelector<HTMLElement>('[data-youtube-playback-asr]')!;
     const toggle = group.querySelector<HTMLButtonElement>('button')!;
+    return {f, cc, entry, menu, group, toggle, capture, stop, audioNode};
+  }
+
+  it('exports stable speech during playback, then drops the pending export on YouTube navigation', async () => {
+    const {f, cc, entry, menu, toggle, stop, audioNode} = await youtubeAsrFixture();
+    cc.setAttribute('disabled', '');
+    dispatchVideoClick(f, entry); dispatchVideoClick(f, entry); await settle();
+    dispatchVideoClick(f, toggle); await settle();
+    clickMenu(f, '[data-action="model-prompt-confirm"]'); await settle();
+    const blobs: Blob[] = [];
+    defineBrowserPort(URL, 'createObjectURL', {configurable: true, value: (blob: Blob) => {blobs.push(blob); return 'blob:asr';}});
+    defineBrowserPort(URL, 'revokeObjectURL', {configurable: true, value: vi.fn()});
+    Object.assign(f.video, {paused: false, currentTime: 15});
+    audioNode.onaudioprocess!({inputBuffer: {numberOfChannels: 1, sampleRate: 16000, getChannelData: () => new Float32Array(80000).fill(.04)}});
+    await vi.advanceTimersByTimeAsync(100);
+    expect(stop).not.toHaveBeenCalled();
+    clickMenu(f, '[data-action="download-subtitles"]'); await settle();
+    expect(blobs).toHaveLength(1);
+    expect(await blobs[0]!.text()).toContain('This is the local speech.');
+    expect(menu.querySelector('[data-download-status]')?.textContent).toContain('部分字幕');
+    clickMenu(f, '[data-action="download-translated-subtitles"]'); await settle();
+    expect(menu.querySelector('[data-export-prompt]')).not.toBeNull();
+    f.window.location.search = '?v=xyz12345678'; f.emitVideo('timeupdate');
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(stop).toHaveBeenCalled();
+    expect(menu.querySelector('[data-export-prompt]')).toBeNull();
+    expect(blobs).toHaveLength(1);
+    expect(f.displayed().source || '').toBe('');
+  });
+
+  it.each(['stop', 'ended', 'seeking'])('keeps a partial YouTube timeline after %s; native handoff cancels its export', async action => {
+    const {f, cc, entry, menu, toggle, stop, audioNode} = await youtubeAsrFixture();
+    cc.setAttribute('disabled', '');
+    dispatchVideoClick(f, entry); dispatchVideoClick(f, entry); await settle();
+    dispatchVideoClick(f, toggle); await settle();
+    clickMenu(f, '[data-action="model-prompt-confirm"]'); await settle();
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    const blobs: Blob[] = [], names: string[] = [];
+    defineBrowserPort(URL, 'createObjectURL', {configurable: true, value: (blob: Blob) => {blobs.push(blob); return 'blob:asr';}});
+    defineBrowserPort(URL, 'revokeObjectURL', {configurable: true, value: vi.fn()});
+    defineBrowserPort(f.window.HTMLAnchorElement.prototype, 'click', {configurable: true, value(this: HTMLAnchorElement) {names.push(this.download);}});
+    const pcm = new Float32Array(16000 * 4).fill(.04);
+    const emit = () => audioNode.onaudioprocess!({inputBuffer: {numberOfChannels: 1, sampleRate: 16000, getChannelData: () => pcm}});
+    emit(); // paused: ignored
+    Object.assign(f.video, {paused: false, currentTime: 14});
+    emit();
+    if (action === 'stop') dispatchVideoClick(f, toggle);
+    else f.emitVideo(action);
+    await vi.advanceTimersByTimeAsync(550);
+    expect(stop).toHaveBeenCalled();
+    expect(toggle.dataset.ready).toBe('true');
+    expect(menu.querySelector('[data-fr-youtube-playback-status]')?.textContent).toContain('部分字幕');
+    expect(ports.send.mock.calls.filter(([m]) => m.type === 'fluentReadTranscribeLocalVideoAudio')).toHaveLength(1);
+    expect(ports.send.mock.calls.some(([m]) => m.type === 'fluentReadSetVideoAiSubtitleCache')).toBe(false);
+    f.video.currentTime = 10.5; f.emitVideo('seeking'); f.emitVideo('seeked'); await vi.advanceTimersByTimeAsync(100);
+    expect(f.displayed().source).toBe('This is the local speech.');
+    clickMenu(f, '[data-action="download-subtitles"]'); await settle();
+    expect(names[0]).toMatch(/-ai-partial\.srt$/);
+    expect(await blobs[0]!.text()).toContain('00:00:10,000 -->');
+    expect(await blobs[0]!.text()).toContain('This is the local speech.');
+    const format = menu.querySelector<HTMLSelectElement>('[data-subtitle-format]')!;
+    format.value = 'vtt';
+    clickMenu(f, '[data-action="download-bilingual-subtitles"]'); await settle();
+    clickMenu(f, '[data-export-choice="complete"]'); await settle();
+    expect(names[1]).toMatch(/-bilingual-partial\.vtt$/);
+    expect(await blobs[1]!.text()).toContain('This is the local speech.\n测试译文：This is the local speech.');
+    clickMenu(f, '[data-action="download-translated-subtitles"]'); await settle();
+    expect(menu.querySelector('[data-export-prompt]')?.textContent).toContain('部分字幕');
+    f.emitTimedText([{startMs: 0, durationMs: 30000, text: 'Native handoff.'}], 'https://www.youtube.com/api/timedtext?v=abc12345678&lang=en&fmt=json3');
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(menu.querySelector('[data-export-prompt]')).toBeNull();
+    expect(blobs).toHaveLength(2);
+    clickMenu(f, '[data-action="download-subtitles"]'); await settle();
+    expect(names[2]).toMatch(/-en\.vtt$/);
+    expect(await blobs[2]!.text()).toContain('Native handoff.');
+    expect(ports.fetch).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1200);
+  });
+
+  it('requires a fresh trusted confirmation even with a cached model; ads, native tracks and off revoke consent', async () => {
+    const {f, cc, entry, menu, group, toggle, capture, stop} = await youtubeAsrFixture();
     expect(group.hidden).toBe(true);
     cc.setAttribute('disabled', '');
     dispatchVideoClick(f, entry); dispatchVideoClick(f, entry); await settle();
@@ -2570,6 +2680,30 @@ describe('YouTube CC lifecycle with the actual mounted runtime', () => {
     await vi.advanceTimersByTimeAsync(150);
     expect(f.displayed().translated).toBe(translation(source));
     expect(f.callsFor(source)).toBe(1);
+  });
+
+  it.each([false, true])('keeps the active cue on its own and batches only upcoming captions: %s', async enabled => {
+    Object.assign(ports.config, {videoSubtitleYoutubeBatchTranslation: enabled, videoService: services.deepseek,
+      videoPreferHumanSubtitles: false, personalCorrectionsEnabled: false});
+    ports.batch.mockReset().mockImplementation(async (sources: string[]) => sources.map(translation));
+    const f = fixture(undefined, 'youtube');
+    const cues = Array.from({length: 9}, (_, i) => ({startMs: 2_000 * i, durationMs: 2_000, text: 'An English subtitle ' + i + '.'}));
+    f.video.currentTime = 0.5;
+    f.start();
+    f.emitTimedText(cues);
+    f.setCaption(cues[0]!.text);
+    f.emitVideo('timeupdate');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.displayed().translated).toBe(translation(cues[0]!.text));
+    expect(ports.translate.mock.calls.map(([text]) => text)).toEqual((enabled ? cues.slice(0, 1) : cues).map(cue => cue.text));
+    expect(ports.batch.mock.calls.map(([texts]) => texts)).toEqual(enabled
+      ? [cues.slice(1, 5).map(cue => cue.text), cues.slice(5).map(cue => cue.text)] : []);
+    f.video.currentTime = 2.1;
+    f.setCaption(cues[1]!.text);
+    f.emitVideo('timeupdate');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.displayed().translated).toBe(translation(cues[1]!.text));
+    expect(ports.translate.mock.calls.length + ports.batch.mock.calls.length).toBe(enabled ? 3 : 9);
   });
 
   it('does not retry a limited original track on the player polling timer', async () => {

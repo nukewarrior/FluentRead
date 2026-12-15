@@ -252,7 +252,8 @@ export function createBrokerProviderTransport(options: BrokerProviderTransportOp
                                     ...getTranslationProviderConfig(protectedRequest.message, privacy.config),
                                     [TRANSLATION_COMPACT_BATCH]: true as const,
                                 }));
-                                const translated = parseCompactBatch(await provider(compact), sources.length);
+                                const translated = parseCompactBatch(await provider(compact), sources.length,
+                                    providerMessage.glossaryContext === 'video' && providerMessage.aiMultiSegment === true);
                                 return privacy.restore(protectedRequest.restore(translated));
                             }
                             return privacy.restore(protectedRequest.restore(await provider({...protectedRequest.message})));

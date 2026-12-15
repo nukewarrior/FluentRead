@@ -244,6 +244,8 @@ export class Config {
     videoServiceDefaultMigrated: boolean; // 是否已迁移视频字幕默认服务
     videoSubtitleVisible: boolean; // 是否显示 FluentRead 视频字幕
     videoSubtitleDisplayMode: VideoSubtitleDisplayMode; // 视频字幕显示模式
+    videoSubtitleYoutubeSemanticSegmentation: boolean; // 实验：YouTube 英文自动字幕断句
+    videoSubtitleYoutubeBatchTranslation: boolean; // 实验：YouTube 后续字幕批量预译
     videoSubtitleModeHotkeyEnabled: boolean; // 是否启用快捷键切换视频字幕显示模式
     videoSubtitleModeHotkey: string; // 视频字幕模式切换快捷键；'custom' 表示使用自定义组合键
     customVideoSubtitleModeHotkey: string; // 自定义视频字幕模式切换快捷键
@@ -500,6 +502,8 @@ export class Config {
         this.videoServiceDefaultMigrated = true;
         this.videoSubtitleVisible = true; // 默认显示视频译文
         this.videoSubtitleDisplayMode = 'bilingual'; // 默认双语显示
+        this.videoSubtitleYoutubeSemanticSegmentation = false;
+        this.videoSubtitleYoutubeBatchTranslation = false;
         this.videoSubtitleModeHotkeyEnabled = false; // 默认关闭，避免未主动选择时接管播放器页面的组合键
         this.videoSubtitleModeHotkey = DEFAULT_VIDEO_SUBTITLE_MODE_HOTKEY; // 默认 Alt+M，开启后才监听
         this.customVideoSubtitleModeHotkey = '';

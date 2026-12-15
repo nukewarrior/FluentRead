@@ -441,3 +441,25 @@ describe('VideoTranslationCache', () => {
     }
   });
 });
+
+it('keeps batching as the YouTube window rolls and flushes a short tail at the end', async () => {
+  const cues = Array.from({length: 16}, (_, i) => ({startMs: i * 2_000, durationMs: 2_000, text: 'cue-' + i}));
+  const identifyCue = (cue: typeof cues[number]) => ({key: 'id:' + cue.text, context: () => 'context'});
+  const batches: string[][] = [], singles: string[] = [];
+  const cache = new VideoTranslationCache(async text => {singles.push(text); return text;}, {
+    identifyCue, batch: {enabled: () => true, translate: async items => {
+      batches.push(items.map(item => item.source));
+      return new Map(items.map(item => [item.key, item.source]));
+    }},
+  });
+  const prime = async (index: number) => {
+    cache.primeUpcoming(cues, index * 2_000 + 200, 30_000, 1,
+      (text, prefetch, cue) => cache.request(text, prefetch, identifyCue(cue)));
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(cache.peek(cues[index]!.text, identifyCue(cues[index]!))).toBe(cues[index]!.text);
+  };
+  for (let index = 0; index < cues.length; index++) await prime(index);
+  expect(singles).toEqual(['cue-0', 'cue-15']);
+  expect(batches.map(batch => batch.length)).toEqual([4, 4, 3, 3]);
+  expect(batches.flat()).toEqual(cues.slice(1, 15).map(cue => cue.text));
+});

@@ -6,6 +6,7 @@
  * 模块边界：网络、配置、界面文案、状态提示和文件下载由注入端口提供，不直接访问全局页面或存储。
  */
 import type {Config} from '@/src/core/config/model';
+import {getYoutubeSemanticCues, isYoutubeSemanticTimeline, rememberYoutubeTrack} from './youtubeSemanticTimeline';
 import {readVideoCaptionText} from './subtitleTransport';
 import type {VideoCueIdentity} from './readingMemory';
 import {buildYoutubeTimedTextUrl, chooseYoutubeCaptionTrackForLocation, cuesToSrt, finalizeVideoSubtitleCues, parseYoutubeTimedTextResponse, serializeSrtCues, type VideoSubtitleCue} from './youtubeSubtitleData';
@@ -17,6 +18,7 @@ export interface VideoSubtitleExportPreview {
     ready: number;
     missing: number;
     requests: number;
+    playbackPartial?: boolean;
     human: number;
     cached: number;
     startMs: number | null;
@@ -47,7 +49,14 @@ export function planVideoSubtitleExport(cues: readonly VideoSubtitleCue[], human
     return {preview, translations, missing};
 }
 
-interface SubtitleTrack {languageCode: string; cues: VideoSubtitleCue[]}
+class PlaybackPreparingError extends Error {}
+
+interface SubtitleTrack {languageCode: string; cues: VideoSubtitleCue[]; playbackPartial?: boolean}
+// 切好的语义轨与部分转写按原始句界输出；不要把短译文再次当作增量词流合并。
+function preserveTimeline(track: SubtitleTrack): boolean {
+    return isYoutubeSemanticTimeline(track.cues) || track.playbackPartial === true;
+}
+
 interface CapturedTrack {url: string; cues: VideoSubtitleCue[]}
 interface VideoDownloadSourcePorts {
     document: ParentNode;
@@ -58,6 +67,8 @@ interface VideoDownloadSourcePorts {
     isAiComplete?(): boolean;
     nativeX(): SubtitleTrack | null;
     aiCues(): VideoSubtitleCue[];
+    /** 仅 YouTube 当前播放识别会话：null 表示未启用，空数组表示尚无稳定句。 */
+    youtubePlaybackCues?(): readonly VideoSubtitleCue[] | null;
     captured(): CapturedTrack[];
     remember(track: CapturedTrack): void;
 }
@@ -131,8 +142,15 @@ export function createVideoSubtitleDownloads(ports: VideoDownloadPorts) {
             if (ai.length) return {languageCode: 'ai', cues: ai};
             throw new Error('当前媒体还没有可下载的字幕，请先打开原生字幕或请求 AI 字幕');
         }
+        const playback = ports.youtubePlaybackCues?.();
+        if (playback) {
+            // 只冻结点击时的稳定句。后续滑窗仍可修订当前预览，但不能改变本次确认的译文数量或时间轴。
+            if (!playback.length) throw new PlaybackPreparingError(ports.ui('video.sourcePreparing'));
+            return {languageCode: 'ai-partial', cues: playback.map(cue => ({...cue})), playbackPartial: true};
+        }
         const track = captured.find(entry => !new URL(entry.url, ports.location.href).searchParams.get('tlang')) || captured[0];
-        if (track) return {languageCode: new URL(track.url, ports.location.href).searchParams.get('lang') || 'original', cues: track.cues};
+        if (track) return {languageCode: new URL(track.url, ports.location.href).searchParams.get('lang') || 'original',
+            cues: getYoutubeSemanticCues(track.cues, track.url, ports.config.videoSubtitleYoutubeSemanticSegmentation)};
         const youtube = chooseYoutubeCaptionTrackForLocation(ports.document, ports.location, ports.config.from);
         if (!youtube) throw new Error('当前视频没有可用的 YouTube 字幕轨道');
         const url = buildYoutubeTimedTextUrl(youtube);
@@ -141,8 +159,10 @@ export function createVideoSubtitleDownloads(ports: VideoDownloadPorts) {
         if (isDisposed() || requestController?.signal.aborted || controller !== requestController
             || ports.location.href !== href || ports.contextKey?.() !== context) throw createVideoSubtitleAbortError();
         if (!cues.length) throw new Error('YouTube 未返回完整字幕数据，请先打开原生字幕后重试');
+        rememberYoutubeTrack(cues, youtube);
         ports.remember({url, cues});
-        return {languageCode: youtube.languageCode, cues};
+        return {languageCode: youtube.languageCode,
+            cues: getYoutubeSemanticCues(cues, url, ports.config.videoSubtitleYoutubeSemanticSegmentation)};
     };
     const original = async (menu: HTMLElement, button: HTMLButtonElement, errorMessage: (error: unknown) => string) => {
         controller?.abort();
@@ -166,13 +186,14 @@ export function createVideoSubtitleDownloads(ports: VideoDownloadPorts) {
         try {
             const result = await wait(current, assertCurrent, resolve);
             assertCurrent();
-            const cues = finalizeVideoSubtitleCues(result.cues);
+            const cues = preserveTimeline(result) ? result.cues : finalizeVideoSubtitleCues(result.cues);
             ports.save(serializeSrtCues(cues), result.languageCode, cues);
             feedback = ports.ui('video.downloaded', {count: cues.length});
+            if (result.playbackPartial) feedback = ports.ui('video.aiPartial') + ' · ' + feedback;
         } catch (error) {
-            feedback = errorMessage(error);
+            feedback = error instanceof PlaybackPreparingError ? error.message : errorMessage(error);
             feedbackDelay = 3200;
-            if (!(error instanceof Error && error.name === 'AbortError')) console.warn('[FluentRead] 字幕下载失败', error);
+            if (!(error instanceof PlaybackPreparingError) && !(error instanceof Error && error.name === 'AbortError')) console.warn('[FluentRead] 字幕下载失败', error);
         } finally {
             clearTimeout(slowFeedbackTimer); timers.delete(slowFeedbackTimer);
             if (buttonOwners.get(button) === current) {
@@ -209,13 +230,14 @@ export function createVideoSubtitleDownloads(ports: VideoDownloadPorts) {
             assertCurrent();
             const result = await wait(current, assertCurrent, resolve);
             assertCurrent();
-            await wait(current, assertCurrent, () => ports.human.ready());
+            if (!result.playbackPartial) await wait(current, assertCurrent, () => ports.human.ready());
             assertCurrent();
             const originals = result.cues.filter(cue => normalizeVideoCaptionText(cue.text)).map(cue => ({...cue}));
             // 即使只补译缺失项，也必须从完整导出时间轴构建语境，而不是把缺失项当作相邻台词。
             const identify = (cue: VideoSubtitleCue) => ports.identifyCue?.(cue, originals);
-            const plan = planVideoSubtitleExport(originals, cue => ports.config.videoPreferHumanSubtitles
+            const plan = planVideoSubtitleExport(originals, cue => !result.playbackPartial && ports.config.videoPreferHumanSubtitles
                 ? ports.human.at(cue.startMs + cue.durationMs / 2) : '', ports.peek, identify);
+            if (result.playbackPartial) plan.preview.playbackPartial = true;
             const choice = await ports.confirm(menu, plan.preview, bilingual, current.signal);
             assertCurrent();
             if (choice === 'cancel') throw createVideoSubtitleAbortError();
@@ -245,15 +267,18 @@ export function createVideoSubtitleDownloads(ports: VideoDownloadPorts) {
             if (!translatedCues.length) { feedback = ports.ui('video.exportEmpty'); return; }
             const partial = translatedCues.length !== originals.length;
             // 失败/取消不会下载看似完整的文件；仅已有结果保留原时间轴并明确标为 partial。
-            const cues = bilingual ? mergeBilingualVideoSubtitleCues(retainedOriginals, translatedCues) : finalizeVideoSubtitleCues(translatedCues);
+            const preserve = preserveTimeline(result);
+            const cues = bilingual ? mergeBilingualVideoSubtitleCues(retainedOriginals, translatedCues)
+                : preserve ? translatedCues : finalizeVideoSubtitleCues(translatedCues);
             // 双语已经按原译文配对整理，直接写入 SRT，避免再次按单语词流合并。
-            const srt = bilingual ? serializeSrtCues(cues) : cuesToSrt(cues);
-            ports.save(srt, `${language}-${bilingual ? 'bilingual' : 'translated'}${partial ? '-partial' : ''}`, cues);
+            const srt = bilingual || preserve ? serializeSrtCues(cues) : cuesToSrt(cues);
+            ports.save(srt, `${language}-${bilingual ? 'bilingual' : 'translated'}${partial || result.playbackPartial ? '-partial' : ''}`, cues);
             feedback = ports.ui(partial ? 'video.exportedPartial' : 'video.downloaded',
                 {count: partial ? translatedCues.length : cues.length, total: originals.length, missing: originals.length - translatedCues.length});
+            if (result.playbackPartial) feedback = ports.ui('video.aiPartial') + ' · ' + feedback;
         } catch (error) {
             const aborted = error instanceof Error && error.name === 'AbortError';
-            feedback = ports.ui(aborted ? 'video.cancelled' : 'video.downloadFailed');
+            feedback = error instanceof PlaybackPreparingError ? error.message : ports.ui(aborted ? 'video.cancelled' : 'video.downloadFailed');
             if (controller === current) { current.abort(); ports.cancelTranslations?.(); }
         } finally {
             if (buttonOwners.get(button) === current) {

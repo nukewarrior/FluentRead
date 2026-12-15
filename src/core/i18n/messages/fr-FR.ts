@@ -874,6 +874,7 @@ export const frFRMessages: Record<keyof typeof enUSMessages, string> = {
     'video.aiReadingAudio': 'Lecture de l’audio…',
     'video.aiTranscribing': 'Transcription {percent} %',
     'video.aiTranslating': 'Traduction {percent} %',
+    'video.aiPartial': 'Sous-titres IA partiels',
     'video.aiReady': 'Prêt',
     'video.aiPreparing': 'Préparation…',
     'video.aiCheckingModel': 'Vérification du modèle…',

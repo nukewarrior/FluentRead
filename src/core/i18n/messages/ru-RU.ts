@@ -874,6 +874,7 @@ export const ruRUMessages: Record<keyof typeof enUSMessages, string> = {
     'video.aiReadingAudio': 'Чтение аудио…',
     'video.aiTranscribing': 'Распознавание {percent}%',
     'video.aiTranslating': 'Перевод {percent}%',
+    'video.aiPartial': 'Частичные ИИ-субтитры',
     'video.aiReady': 'Готово',
     'video.aiPreparing': 'Подготовка…',
     'video.aiCheckingModel': 'Проверка модели…',

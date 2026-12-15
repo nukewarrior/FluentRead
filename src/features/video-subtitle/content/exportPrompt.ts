@@ -40,7 +40,13 @@ export function confirmVideoSubtitleExport(menu: HTMLElement, preview: VideoSubt
     const requests = text('p', 'video.exportPreviewRequests', {requests: preview.requests, human: preview.human, cached: preview.cached});
     const notice = text('p', 'video.exportPreviewNotice');
     for (const node of [summary, requests, notice]) node.className = 'fluent-read-video-model-prompt-description';
-    panel.append(title, summary, requests);
+    panel.appendChild(title);
+    if (preview.playbackPartial) {
+        const partial = text('p', 'video.aiPartial');
+        partial.className = 'fluent-read-video-model-prompt-description';
+        panel.appendChild(partial);
+    }
+    panel.append(summary, requests);
     if (preview.startMs !== null && preview.endMs !== null) {
         const range = text('p', 'video.exportPreviewRange', {start: timestamp(preview.startMs), end: timestamp(preview.endMs)});
         range.className = 'fluent-read-video-model-prompt-description';

@@ -23,6 +23,25 @@ describe('工具栏点击行为配置', () => {
         }
     });
 });
+describe('YouTube 字幕实验配置', () => {
+    it('默认关闭、拒绝非布尔存档，并且两个开关可独立持久化', () => {
+        const defaults = new Config();
+        expect(defaults.videoSubtitleYoutubeSemanticSegmentation).toBe(false);
+        expect(defaults.videoSubtitleYoutubeBatchTranslation).toBe(false);
+        const malformed = normalizeConfig({videoSubtitleYoutubeSemanticSegmentation: 'true',
+            videoSubtitleYoutubeBatchTranslation: 1} as never);
+        expect(malformed.videoSubtitleYoutubeSemanticSegmentation).toBe(false);
+        expect(malformed.videoSubtitleYoutubeBatchTranslation).toBe(false);
+        const semantic = normalizeConfig(JSON.parse(JSON.stringify(normalizeConfig({
+            videoSubtitleYoutubeSemanticSegmentation: true,
+        }))));
+        expect(semantic.videoSubtitleYoutubeSemanticSegmentation).toBe(true);
+        expect(semantic.videoSubtitleYoutubeBatchTranslation).toBe(false);
+        const batch = normalizeConfig({videoSubtitleYoutubeBatchTranslation: true});
+        expect(batch.videoSubtitleYoutubeBatchTranslation).toBe(true);
+        expect(batch.videoSubtitleYoutubeSemanticSegmentation).toBe(false);
+    });
+});
 describe('翻译服务启用状态配置', () => {
     it('全部内置关闭时依次使用已启用自定义或组合，全部关闭的备份仍保留一个默认服务', () => {
         const disabledTranslationServices = options.services.filter(item => !item.disabled).map(item => item.value);

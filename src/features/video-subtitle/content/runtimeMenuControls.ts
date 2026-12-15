@@ -317,7 +317,8 @@ export function createVideoRuntimeMenuControls(ports: VideoRuntimeMenuPorts): Vi
         if (ports.reading.handleAction(target.dataset.action)) return;
 
         const ai = ports.getAiState();
-        if (target.dataset.action?.startsWith('download-') && ai.fullActive && ai.phase !== 'ready') {
+        if (target.dataset.action?.startsWith('download-') && ai.fullActive && ai.phase !== 'ready'
+            && !(ai.progress.captureMode === 'playback' && ai.cuesLength > 0 && isYouTubeVideoPage())) {
             setVideoMenuDownloadStatus(menu, videoUi('video.sourcePreparing'), 2400);
             return;
         }

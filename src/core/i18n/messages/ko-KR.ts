@@ -874,6 +874,7 @@ export const koKRMessages: Record<keyof typeof enUSMessages, string> = {
     'video.aiReadingAudio': '오디오 읽는 중…',
     'video.aiTranscribing': '전사 중 {percent}%',
     'video.aiTranslating': '번역 중 {percent}%',
+    'video.aiPartial': '부분 AI 자막',
     'video.aiReady': '준비됨',
     'video.aiPreparing': '준비 중…',
     'video.aiCheckingModel': '모델 확인 중…',

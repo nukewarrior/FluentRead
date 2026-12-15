@@ -4,6 +4,9 @@
  * 主要内容：基于 WeakMap 时间轴索引以 O(1) 构建有界相邻 cue 参考（复用 core/translation/subtitleContext）；先判断阅读记忆启用状态再按末次 href 记忆化规范视频材料 ID（避免逐 cue 重复 SHA-256），并对已确认未命中的条目维护仅存 SHA-256 摘要（零明文）的材料级空命中短路缓存，在个人校订变更广播时即时清空失效。
  * 模块边界：只消费传入的时间轴、配置与翻译端口，不管理播放器 DOM、菜单或字幕绘制生命周期。
  */
+import {servicesType} from '@/src/core/config/catalog';
+import {getFeatureModelById} from '@/src/core/config/featureServices';
+import type {VideoBatchItem} from './translationScheduler';
 import type {Config} from '@/src/core/config/model';
 import {buildSubtitleContext} from '@/src/core/translation/subtitleContext';
 import {personalCorrections} from '@/src/services/personal-corrections/public';
@@ -48,6 +51,7 @@ function getCueIndexMap(cues: readonly VideoSubtitleCue[]): TimelineIndex {
 
 export interface VideoCueIdentity {
     readonly key: string;
+    readonly position?: number;
     context(): string | undefined;
 }
 
@@ -59,6 +63,7 @@ export function identifyVideoCue(cues: readonly VideoSubtitleCue[], cue: VideoSu
     if (position === undefined) return undefined;
     index.digest ??= sha256Hex(JSON.stringify(cues.map(item => [item.startMs, item.durationMs, item.text])));
     return {
+        position,
         key: `cue:${index.digest}:${position}`,
         context: () => buildAdjacentVideoSubtitleContext(cues, cue.text, cue),
     };
@@ -111,8 +116,14 @@ export function buildAdjacentVideoSubtitleContext(cues: readonly VideoSubtitleCu
     const index = getCueIndexMap(cues);
     const currentIndex = cue ? index.byCue.get(cue) : index.byText.get(normalizeVideoCaptionText(source));
     if (currentIndex === undefined || currentIndex < 0) return undefined;
-    const start = Math.max(0, currentIndex - 6);
-    const end = Math.min(cues.length, currentIndex + 7);
+    return contextForPositions(cues, [currentIndex]);
+}
+
+function contextForPositions(cues: readonly VideoSubtitleCue[], indexes: number[]): string | undefined {
+    const start = Math.max(0, Math.min(...indexes) - 6);
+    const end = Math.min(cues.length, Math.max(...indexes) + 7);
+    // 预取窗口若因跳转或缓存稀疏跨得过远，不遍历整条轨道。
+    if (end - start > 48) return undefined;
     const windowCues = cues.slice(start, end).map((cue, offset) => ({
         id: start + offset,
         source: cue.text,
@@ -120,8 +131,7 @@ export function buildAdjacentVideoSubtitleContext(cues: readonly VideoSubtitleCu
         timeEnd: formatCueTime(cue.startMs + Math.max(1000, cue.durationMs)),
     }));
     const positions = new Map(windowCues.map((cue, offset) => [cue.id, offset]));
-    const targetCue = windowCues[currentIndex - start]!;
-    return buildSubtitleContext(windowCues, [targetCue], positions);
+    return buildSubtitleContext(windowCues, indexes.map(index => windowCues[index - start]!), positions);
 }
 
 export interface VideoSubtitleMemoryTranslatorPorts {
@@ -204,4 +214,51 @@ export function subscribeVideoReadingMemoryChanges(
         invalidateVideoReadingMemoryMissCache();
         unsubscribe();
     };
+}
+
+/** 只有支持提示词型多段协议的独立视频引擎才能合批；组合与机翻沿用逐句路径。 */
+export function canBatchVideoSubtitles(config: Config): boolean {
+    const service = config.videoService || config.service;
+    return servicesType.isUseAIContext(service, getFeatureModelById(config, 'video', service));
+}
+
+/** 复用单句的同语跳过及个人校订命中；只收集需要上游翻译的槽，并按入队顺序交给 broker。 */
+export async function translateVideoSubtitleBatchWithMemory(
+    items: readonly VideoBatchItem[],
+    signal: AbortSignal,
+    ports: VideoSubtitleMemoryTranslatorPorts,
+    translateBatch: (origins: string[], signal: AbortSignal, context?: VideoTranslateContextOptions) => Promise<string[]>,
+): Promise<ReadonlyMap<string, string>> {
+    signal.throwIfAborted();
+    const results = new Map<string, string>();
+    const preflight = {...ports, translate: async () => ''};
+    const local = await Promise.all(items.map(item =>
+        translateVideoSubtitleWithMemory(item.source, signal, undefined, preflight, item.identity)));
+    signal.throwIfAborted();
+    const pending = items.filter((item, slot) => {
+        const text = local[slot];
+        if (text) results.set(item.key, text);
+        return !text;
+    });
+    if (pending.length === 0) return results;
+    if (pending.length === 1) {
+        const {key, source, identity} = pending[0]!;
+        results.set(key, await ports.translate(source, signal, undefined, {subtitleContext: identity.context()}));
+        return results;
+    }
+    const cues = ports.getCues();
+    const positions = pending.map(item => item.identity.position);
+    const subtitleContext = positions.every((index): index is number => index !== undefined && Boolean(cues[index]))
+        ? contextForPositions(cues, positions) : pending[0]!.identity.context();
+    // broker 已校验 wire slot ID；这里的快照把其局部编号映回时间轴唯一键，同文不同句不串译。
+    const translations = await translateBatch(pending.map(item => item.source), signal, {subtitleContext});
+    signal.throwIfAborted();
+    if (translations.length !== pending.length) throw Object.assign(new Error('字幕批量回复数量异常'), {
+        code: 'AI_MULTI_SEGMENT_RESPONSE_INVALID',
+    });
+    pending.forEach(({key}, slot) => {
+        const text = translations[slot];
+        if (typeof text === 'string' && text.trim()) results.set(key, text);
+    });
+    return results;
 }

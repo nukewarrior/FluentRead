@@ -874,6 +874,7 @@ export const esESMessages: Record<keyof typeof enUSMessages, string> = {
     'video.aiReadingAudio': 'Leyendo audio…',
     'video.aiTranscribing': 'Transcribiendo {percent}%',
     'video.aiTranslating': 'Traduciendo {percent}%',
+    'video.aiPartial': 'Subtítulos de IA parciales',
     'video.aiReady': 'Listo',
     'video.aiPreparing': 'Preparando…',
     'video.aiCheckingModel': 'Comprobando modelo…',

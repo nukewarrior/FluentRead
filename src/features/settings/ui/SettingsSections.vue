@@ -415,6 +415,15 @@
             <SettingsItem label="优先使用人工字幕" description="适用于 YouTube、Udemy、Disney+">
               <el-switch v-model="config.videoPreferHumanSubtitles" class="settings-toggle" aria-label="优先使用人工字幕" />
             </SettingsItem>
+            <details class="settings-inline-disclosure" data-testid="youtube-subtitle-experiments">
+              <summary><span>{{ t('settings.video.youtubeExperiments') }}</span></summary>
+              <SettingsItem :label="t('settings.video.youtubeSemantic')" :description="t('settings.video.youtubeSemanticDescription')">
+                <el-switch v-model="config.videoSubtitleYoutubeSemanticSegmentation" class="settings-toggle" :aria-label="t('settings.video.youtubeSemantic')" data-testid="youtube-subtitle-semantic" />
+              </SettingsItem>
+              <SettingsItem :label="t('settings.video.youtubeBatch')" :description="t('settings.video.youtubeBatchDescription')">
+                <el-switch v-model="config.videoSubtitleYoutubeBatchTranslation" class="settings-toggle" :aria-label="t('settings.video.youtubeBatch')" data-testid="youtube-subtitle-batch" />
+              </SettingsItem>
+            </details>
             <SettingsItem
               v-if="config.glossaryLibraries.length || config.glossaryEnabled"
               :label="t('glossary.title')"

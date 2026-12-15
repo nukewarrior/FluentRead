@@ -35,13 +35,28 @@ function parseJsonlSegmentLine(line: string, count: number): {index: number; tex
     return null;
 }
 
-export function parseCompactBatch(result: unknown, count: number): string[] {
+export function parseCompactBatch(result: unknown, count: number, video = false): string[] {
     if (typeof result === 'string') {
         const text = result.replace(/^\s*<think>[\s\S]*?<\/think>/iu, '').trim();
         const fenced = text.match(/^```(?:json|jsonl)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/iu);
         const body = fenced?.[1] ?? text;
         let parsed: unknown;
         try { parsed = JSON.parse(body); } catch { /* 解析器消息可能含正文或 JSONL 多行。 */ }
+        // 视频多段可依编号恢复乱序结果；缺项留空，交给 broker 既有单槽质量修复。
+        // 不接受重复、越界、无编号或混合类型，其他入口沿用严格顺序协议。
+        if (video && Array.isArray(parsed) && parsed.length > 0 && parsed.length <= count) {
+            const ordered = Array<string>(count).fill('');
+            const seen = new Set<number>();
+            for (const pair of parsed) {
+                if (!Array.isArray(pair) || pair.length !== 2 || !Number.isInteger(pair[0])
+                    || pair[0] < 0 || pair[0] >= count || seen.has(pair[0]) || typeof pair[1] !== 'string') {
+                    throw invalidCompactBatchError();
+                }
+                seen.add(pair[0]);
+                ordered[pair[0]] = pair[1];
+            }
+            return ordered;
+        }
         if (Array.isArray(parsed) && parsed.length === count
             && parsed.every((pair, index) => Array.isArray(pair) && pair.length === 2
                 && pair[0] === index && typeof pair[1] === 'string')) {

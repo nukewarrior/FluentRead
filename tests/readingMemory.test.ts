@@ -48,7 +48,7 @@ import {createDocumentSegmentTranslator, type DocumentTranslationGateway} from '
 import {createPersonalCorrectionController} from '@/src/features/personal-corrections/controller';
 import {getVideoLearningSource, getVideoMaterialId} from '@/src/features/video-subtitle/content/learningSource';
 import {
-    identifyVideoCue,
+    identifyVideoCue, canBatchVideoSubtitles, translateVideoSubtitleBatchWithMemory,
     buildAdjacentVideoSubtitleContext,
     subscribeVideoReadingMemoryChanges,
     translateVideoSubtitleWithMemory,
@@ -815,6 +815,35 @@ describe('cross-surface integrations: document gateway, controller promotion, an
         expect(translated).toBe('你好世界');
         expect(captured[0]?.pageContext).toContain('<subtitle_context>');
         expect(captured[0]?.pageContext).toContain('Welcome everyone.');
+    });
+
+    it('preflights each cue, preserves context and skips local hits without changing wire slot order', async () => {
+        const config = new Config();
+        config.videoService = services.google;
+        expect(canBatchVideoSubtitles(config)).toBe(false);
+        config.videoService = services.deepseek;
+        expect(canBatchVideoSubtitles(config)).toBe(true);
+        const cues = ['Hello.', '这段字幕已经是简体中文。', 'Right.', 'Right.', 'Last line.']
+            .map((text, i) => ({text, startMs: 2000 * i, durationMs: 2000}));
+        const items = cues.map(cue => {
+            const identity = identifyVideoCue(cues, cue)!;
+            return {identity, source: cue.text, key: identity.key};
+        });
+        const signal = new AbortController().signal;
+        const single = vi.fn(async () => '单句');
+        const ports = {getHref: () => '', getSourceLanguageFallback: () => 'en', getTargetLanguage: () => 'zh-Hans',
+            getCues: () => cues, config: {on: true, personalCorrectionsEnabled: false}, translate: single};
+        const dispatch = vi.fn(async () => ['你好。', '右转。', '没错。', '最后一句。']);
+        const result = await translateVideoSubtitleBatchWithMemory(items, signal, ports, dispatch);
+        expect(dispatch).toHaveBeenCalledExactlyOnceWith(['Hello.', 'Right.', 'Right.', 'Last line.'], signal,
+            {subtitleContext: expect.stringContaining('Context anchor cue positions: 1, 3, 4, 5')});
+        expect(items.map(item => result.get(item.key))).toEqual(['你好。', cues[1]!.text, '右转。', '没错。', '最后一句。']);
+        expect((await translateVideoSubtitleBatchWithMemory(items.slice(0, 2), signal, ports, dispatch)).get(items[0]!.key)).toBe('单句');
+        expect((await translateVideoSubtitleBatchWithMemory(items.slice(1, 2), signal, ports, dispatch)).size).toBe(1);
+        expect(single).toHaveBeenCalledOnce();
+        expect(dispatch).toHaveBeenCalledOnce();
+        await expect(translateVideoSubtitleBatchWithMemory(items, signal, ports, async () => []))
+            .rejects.toMatchObject({code: 'AI_MULTI_SEGMENT_RESPONSE_INVALID'});
     });
 
     it('distinguishes repeated YouTube cues across prompts, prefetch, seek and cache without altering source text', async () => {

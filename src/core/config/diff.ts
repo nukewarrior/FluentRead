@@ -420,6 +420,8 @@ const FIELD_DEFINITIONS: Record<string, FieldDefinition> = {
         format: value => value === undefined || value === null || value === '' ? '未设置' : '已设置（内容隐藏）'},
     videoGlossaryIds: {group: 'videoSubtitles', label: '字幕术语库', format: formatGlossarySelection},
     videoSubtitleVisible: {group: 'videoSubtitles', label: '显示视频字幕', format: formatBoolean},
+    videoSubtitleYoutubeSemanticSegmentation: {group: 'videoSubtitles', label: 'YouTube 自动字幕断句', format: formatBoolean},
+    videoSubtitleYoutubeBatchTranslation: {group: 'videoSubtitles', label: 'YouTube 字幕批量预译', format: formatBoolean},
     videoSubtitleDisplayMode: {group: 'videoSubtitles', label: '视频字幕显示模式', format: (value) => formatEnum(value, VIDEO_DISPLAY_MODE_LABELS)},
     videoSubtitleModeHotkeyEnabled: {group: 'videoSubtitles', label: '视频字幕显示模式快捷键', format: formatBoolean},
     videoSubtitleModeHotkey: {group: 'videoSubtitles', label: '视频字幕模式切换组合键', format: value => value === 'custom' ? '自定义快捷键' : formatValue(value)},

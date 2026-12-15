@@ -759,6 +759,35 @@ export async function translateVideoText(
 ): Promise<string> {
   if (signal?.aborted) throw createAbortError();
   if (!origin || !/\S/u.test(origin)) return origin || '';
+  return requestVideoTranslation(origin, signal, sourceLanguage, contextOptions, unwrapTranslationResponse<string>);
+}
+
+/** 预取只发送已按时间轴排序、经本地记忆筛选的字幕；由后台统一校验多段协议。 */
+export async function translateVideoTextBatch(
+  origins: string[],
+  signal: AbortSignal,
+  contextOptions?: VideoTranslateContextOptions,
+): Promise<string[]> {
+  throwIfAborted(signal);
+  if (!origins.length) return [];
+  const snapshot = [...origins];
+  return requestVideoTranslation(snapshot, signal, undefined, contextOptions, response => {
+    const result = unwrapTranslationResponse<string[]>(response);
+    if (!Array.isArray(result) || result.length !== snapshot.length
+      || Array.from(result).some(item => typeof item !== 'string')) {
+      throw Object.assign(new Error('字幕多段翻译返回格式异常'), {code: 'AI_MULTI_SEGMENT_RESPONSE_INVALID'});
+    }
+    return result;
+  });
+}
+
+async function requestVideoTranslation<T>(
+  origin: string | string[],
+  signal: AbortSignal | undefined,
+  sourceLanguage: string | undefined,
+  contextOptions: VideoTranslateContextOptions | undefined,
+  parse: (response: unknown) => T,
+): Promise<T> {
   const glossary = captureTranslationGlossaryOptions({
     glossaryContext: 'video',
     glossaryIds: config.videoGlossaryIds,
@@ -776,14 +805,15 @@ export async function translateVideoText(
   const useCache = config.useCache;
   const pageContext = await resolvePageContext(undefined, service, model, undefined, signal);
   throwIfAborted(signal);
-  const retryPolicy = getTranslationRetryPolicy({}, service);
+  // 预取遇到 429 必须让视频级共享冷却接管，不在客户端额外重放整个批次。
+  const retryPolicy = getTranslationRetryPolicy(Array.isArray(origin) ? {maxRetries: 0} : {}, service);
   const subtitleContext = contextOptions?.subtitleContext?.trim().slice(0, SUBTITLE_CONTEXT_LIMIT);
   const discourseContext = contextOptions?.discourseContext?.trim().slice(0, 2400);
   const result = await requestWithRetry({
     ...glossary,
     context: `视频字幕：${typeof document === 'undefined' ? '' : document.title}`,
     pageContext,
-    origin,
+    ...(Array.isArray(origin) ? {origin, aiMultiSegment: true} : {origin}),
     enableNativeBatch,
     useCache,
     serviceOverride: service,
@@ -793,7 +823,7 @@ export async function translateVideoText(
     targetLanguage: languages.targetLanguage,
     ...(subtitleContext ? {subtitleContext} : {}),
     ...(discourseContext ? {discourseContext} : {}),
-  }, timeout, {signal}, retryPolicy, unwrapTranslationResponse<string>, true);
+  }, timeout, {signal}, retryPolicy, parse, true);
   // 视频字幕是高频短文本；成功后才记账，并合并为低频写入。
   scheduleVideoCountSave();
   return result;

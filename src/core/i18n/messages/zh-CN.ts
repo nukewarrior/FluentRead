@@ -1108,6 +1108,7 @@ export const zhCNMessages = {
     'video.aiReadingAudio': '读取音频中…',
     'video.aiTranscribing': '识别 {percent}%',
     'video.aiTranslating': '翻译 {percent}%',
+    'video.aiPartial': 'AI 部分字幕',
     'video.aiReady': '已就绪',
     'video.aiPreparing': '准备中…',
     'video.aiCheckingModel': '检查模型中…',

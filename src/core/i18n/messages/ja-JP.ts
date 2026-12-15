@@ -874,6 +874,7 @@ export const jaJPMessages: Record<keyof typeof enUSMessages, string> = {
     'video.aiReadingAudio': '音声を読み取り中…',
     'video.aiTranscribing': '文字起こし {percent}%',
     'video.aiTranslating': '翻訳 {percent}%',
+    'video.aiPartial': 'AI 字幕（部分）',
     'video.aiReady': '準備完了',
     'video.aiPreparing': '準備中…',
     'video.aiCheckingModel': 'モデルを確認中…',
